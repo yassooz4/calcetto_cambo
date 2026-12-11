@@ -199,52 +199,70 @@ def calculate_elo_ratings(
 # ==============================================================================
 # 3. GENERATORE SQUADRE EQUILIBRATE (ALGORITMO COMBINATORIO)
 # ==============================================================================
+SUPPORTED_TEAM_SIZES: List[int] = [4, 5, 6, 7, 8, 9, 10, 11]
+DEFAULT_TEAM_SIZE: int = 5
+
+
 def balance_teams(
     selected_players: List[str], 
-    elo_ratings: Dict[str, float]
+    elo_ratings: Dict[str, float],
+    team_size: Optional[int] = None
 ) -> Dict[str, Any]:
     """
-    Dato un elenco di esattamente 10 giocatori e i relativi rating ELO,
-    esegue una ricerca esaustiva tra tutte le C(10,5)/2 = 126 suddivisioni possibili in 2 squadre da 5.
+    Dato un elenco di 2*N giocatori e i relativi rating ELO,
+    esegue una ricerca esaustiva tra tutte le C(2N-1, N-1) suddivisioni possibili in 2 squadre da N.
     Minimizza la differenza assoluta tra la somma degli ELO di Squadra A e Squadra B.
     
     Restituisce un dizionario con la migliore configurazione trovata.
     """
-    if len(selected_players) != 10:
+    if team_size is not None:
+        if team_size < 1:
+            return {"error": f"Formato squadra non valido ({team_size})."}
+        expected = 2 * team_size
+        if len(selected_players) != expected:
+            return {
+                "error": f"Servono esattamente {expected} giocatori per il bilanciamento {team_size} vs {team_size} (selezionati: {len(selected_players)})."
+            }
+    elif len(selected_players) < 2 or len(selected_players) % 2 != 0:
         return {
-            "error": f"Servono esattamente 10 giocatori per il bilanciamento (selezionati: {len(selected_players)})."
+            "error": f"Serve un numero pari di almeno 2 giocatori per il bilanciamento (selezionati: {len(selected_players)})."
         }
 
-    players = list(selected_players)
-    first_player = players[0]
-    remaining_players = players[1:]
+    players = [str(p).strip() for p in selected_players if str(p).strip()]
+    if len(set(players)) != len(selected_players):
+        return {
+            "error": "L'elenco contiene giocatori duplicati o nomi non validi."
+        }
+
+    n = len(players) // 2
+    scores = [float(elo_ratings.get(p, 1500.0)) for p in players]
+    total_elo = sum(scores)
+    first_score = scores[0]
 
     best_diff = float("inf")
-    best_team_a = []
-    best_team_b = []
+    best_combo_idx: Tuple[int, ...] = ()
     best_sum_a = 0.0
-    best_sum_b = 0.0
 
-    # C(9, 4) = 126 combinazioni univoche fissando first_player in Squadra A
-    for combo in itertools.combinations(remaining_players, 4):
-        team_a = [first_player] + list(combo)
-        team_b = [p for p in players if p not in team_a]
-
-        sum_a = sum(elo_ratings.get(p, 1500.0) for p in team_a)
-        sum_b = sum(elo_ratings.get(p, 1500.0) for p in team_b)
-        diff = abs(sum_a - sum_b)
+    # C(2n - 1, n - 1) combinazioni univoche fissando players[0] in Squadra A
+    for combo_idx in itertools.combinations(range(1, len(players)), n - 1):
+        sum_a = first_score + sum(scores[i] for i in combo_idx)
+        diff = abs(2.0 * sum_a - total_elo)
 
         if diff < best_diff:
             best_diff = diff
-            best_team_a = team_a
-            best_team_b = team_b
+            best_combo_idx = combo_idx
             best_sum_a = sum_a
-            best_sum_b = sum_b
 
-    avg_a = best_sum_a / 5.0
-    avg_b = best_sum_b / 5.0
+    team_a_indices = {0, *best_combo_idx}
+    best_team_a = [players[i] for i in range(len(players)) if i in team_a_indices]
+    best_team_b = [players[i] for i in range(len(players)) if i not in team_a_indices]
+    best_sum_b = total_elo - best_sum_a
+
+    avg_a = best_sum_a / float(n)
+    avg_b = best_sum_b / float(n)
 
     return {
+        "team_size": n,
         "team_a": sorted(best_team_a),
         "team_b": sorted(best_team_b),
         "elo_sum_a": round(best_sum_a, 1),

@@ -42,8 +42,8 @@ Applicazione web professionale e mobile-first, sviluppata con **Streamlit**, **P
 ---
 
 ### 3. ⚖️ Generatore Automatico Squadre Equilibrate (Admin)
-- Sezione autonoma con selezione diretta di 10 giocatori dall'anagrafica, senza sessioni di convocazione o registrazione presenze.
-- Algoritmo combinatorio che valuta tutte le $C(10,5)/2 = 126$ suddivisioni per minimizzare la differenza di somma ELO tra le squadre.
+- Sezione autonoma con scelta del formato partita (`4 vs 4` – `11 vs 11`, default `5 vs 5`) e selezione diretta di `2N` giocatori dall'anagrafica, senza sessioni di convocazione o registrazione presenze.
+- Algoritmo combinatorio che valuta tutte le $C(2N-1, N-1)$ suddivisioni per minimizzare la differenza di somma ELO tra le squadre.
 - Visualizzazione delle formazioni sul campo e confronto dei valori ELO.
 - Clic diretto per trasferire le formazioni nella schermata di registrazione partita.
 
@@ -92,8 +92,8 @@ Se colleghi l'app a Google Sheets, l'archivio storico contiene **4 schede (fogli
 |---|---|---|
 | `id_partita` | Numero | ID progressivo partita |
 | `data` | Testo (YYYY-MM-DD) | Data di svolgimento |
-| `squadra_a_giocatori` | Testo | 5 giocatori separati da virgola |
-| `squadra_b_giocatori` | Testo | 5 giocatori separati da virgola |
+| `squadra_a_giocatori` | Testo | `N` giocatori separati da virgola (es. 5 per il 5 vs 5, 6 per il 6 vs 6, ecc.) |
+| `squadra_b_giocatori` | Testo | `N` giocatori separati da virgola (es. 5 per il 5 vs 5, 6 per il 6 vs 6, ecc.) |
 | `gol_squadra_a` | Numero | Gol realizzati da Squadra A |
 | `gol_squadra_b` | Numero | Gol realizzati da Squadra B |
 | `esito` | Testo | Es. *Vittoria Squadra A*, *Pareggio*, *Vittoria Squadra B* |
@@ -145,7 +145,7 @@ streamlit run app.py
 ## Verifiche
 
 ```bash
-python -m unittest -q test_voting.py test_voting_ui.py test_ovr.py test_ovr_ui.py
+python -m unittest -q test_voting.py test_voting_ui.py test_ovr.py test_ovr_ui.py test_result_only.py test_team_sizes.py
 ```
 
 I test usano giocatori fittizi e archivi isolati; non accedono ai dati di produzione.

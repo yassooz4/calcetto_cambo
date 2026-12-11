@@ -1062,8 +1062,82 @@ def render_player_radar_chart(player_name, radar_data):
 
 
 # ==============================================================================
-# 4. CAMPO DA CALCIO 2D TATTICO (FORMAZIONI 5 VS 5 - RESPONSIVE 16:10)
+# 4. CAMPO DA CALCIO 2D TATTICO (FORMAZIONI N VS N - RESPONSIVE 16:10)
 # ==============================================================================
+def _get_tactical_coordinates(team_size: int, side: str) -> List[Dict[str, Any]]:
+    """
+    Calcola le coordinate percentuali (x%, y%) per schierare dinamicamente N giocatori
+    sul rispettivo metà campo ('A' a sinistra, 'B' a destra).
+    """
+    if team_size <= 0:
+        return []
+
+    is_right = str(side).upper() == "B"
+
+    if team_size == 5:
+        base = [
+            {"x": 10, "y": 50, "role": "POR"},
+            {"x": 23, "y": 26, "role": "DIF"},
+            {"x": 23, "y": 74, "role": "DIF"},
+            {"x": 35, "y": 50, "role": "CEN"},
+            {"x": 45, "y": 50, "role": "ATT"},
+        ]
+        if is_right:
+            return [{"x": 100 - c["x"], "y": c["y"], "role": c["role"]} for c in base]
+        return base
+
+    gk_x = 9 if team_size >= 8 else 10
+    coords: List[Dict[str, Any]] = [{"x": (100 - gk_x) if is_right else gk_x, "y": 50, "role": "POR"}]
+
+    outfield = team_size - 1
+    line_splits = {
+        0: [],
+        1: [1],
+        2: [1, 1],
+        3: [2, 1],
+        5: [2, 2, 1],
+        6: [3, 2, 1],
+        7: [3, 3, 1],
+        8: [3, 3, 2],
+        9: [4, 3, 2],
+        10: [4, 3, 3],
+    }
+    if outfield in line_splits:
+        lines = line_splits[outfield]
+    else:
+        third = outfield // 3
+        lines = [outfield - 2 * third, third, third]
+
+    num_lines = len(lines)
+    if num_lines == 1:
+        x_positions = [32]
+        roles = ["CEN"]
+    elif num_lines == 2:
+        x_positions = [26, 42]
+        roles = ["DIF", "ATT"]
+    else:
+        x_positions = [22, 33, 44]
+        roles = ["DIF", "CEN", "ATT"]
+
+    for line_x, count, role in zip(x_positions, lines, roles):
+        if count <= 0:
+            continue
+        if count == 1:
+            y_positions = [50.0]
+        elif count == 2:
+            y_positions = [28.0, 72.0]
+        elif count == 3:
+            y_positions = [20.0, 50.0, 80.0]
+        else:
+            y_positions = [round(15.0 + i * (70.0 / (count - 1)), 1) for i in range(count)]
+
+        actual_x = (100 - line_x) if is_right else line_x
+        for y_pos in y_positions:
+            coords.append({"x": actual_x, "y": y_pos, "role": role})
+
+    return coords
+
+
 def render_tactical_pitch(
     team_a: List[str],
     team_b: List[str],
@@ -1073,7 +1147,7 @@ def render_tactical_pitch(
 ) -> None:
     """
     Renderizza un campo da calcio 2D vettoriale/CSS fluido e responsive (aspect-ratio: 16/10).
-    Posiziona graficamente i titolari di Squadra A e Squadra B con OVR e nomi scalabili.
+    Posiziona graficamente tutti i titolari di Squadra A e Squadra B con OVR e nomi scalabili.
     """
     # Calcolo medie ELO
     sum_a = sum(elo_ratings.get(p, 1500.0) for p in team_a)
@@ -1082,26 +1156,20 @@ def render_tactical_pitch(
     avg_b = sum_b / len(team_b) if team_b else 1500.0
     diff_elo = abs(sum_a - sum_b)
 
-    # Posizioni tattiche (x%, y% sul campo) per formazioni 1-2-1
-    pos_a = [
-        {"x": 10, "y": 50, "role": "POR"},
-        {"x": 23, "y": 26, "role": "DIF"},
-        {"x": 23, "y": 74, "role": "DIF"},
-        {"x": 35, "y": 50, "role": "CEN"},
-        {"x": 45, "y": 50, "role": "ATT"}
-    ]
+    pos_a = _get_tactical_coordinates(len(team_a), "A")
+    pos_b = _get_tactical_coordinates(len(team_b), "B")
 
-    pos_b = [
-        {"x": 90, "y": 50, "role": "POR"},
-        {"x": 77, "y": 26, "role": "DIF"},
-        {"x": 77, "y": 74, "role": "DIF"},
-        {"x": 65, "y": 50, "role": "CEN"},
-        {"x": 55, "y": 50, "role": "ATT"}
-    ]
+    max_team = max(len(team_a), len(team_b), 5)
+    compact = max_team >= 8
+    circle_size = "clamp(22px, 4.5vw, 31px)" if compact else "clamp(26px, 5.5vw, 36px)"
+    ovr_font = "clamp(0.65rem, 1.8vw, 0.78rem)" if compact else "clamp(0.72rem, 2vw, 0.85rem)"
+    name_font = "clamp(0.5rem, 1.4vw, 0.62rem)" if compact else "clamp(0.55rem, 1.6vw, 0.68rem)"
+    name_max_w = "clamp(48px, 10vw, 72px)" if compact else "clamp(55px, 12vw, 85px)"
 
     # Generazione nodi giocatori Squadra A
     nodes_a_html = ""
-    for idx, player in enumerate(team_a[:5]):
+    for idx, player in enumerate(team_a):
+        safe_player = escape(str(player))
         p_ovr = (player_ovrs or {}).get(player)
         p_ovr = "—" if p_ovr is None else p_ovr
         coords = pos_a[idx] if idx < len(pos_a) else {"x": 20, "y": 50, "role": "CEN"}
@@ -1119,8 +1187,8 @@ def render_tactical_pitch(
             pointer-events: none;
         ">
             <div style="
-                width: clamp(26px, 5.5vw, 36px);
-                height: clamp(26px, 5.5vw, 36px);
+                width: {circle_size};
+                height: {circle_size};
                 border-radius: 50%;
                 background: linear-gradient(135deg, #FFD700 0%, #FF9100 100%);
                 border: 2px solid #FFFFFF;
@@ -1128,7 +1196,7 @@ def render_tactical_pitch(
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                font-size: clamp(0.72rem, 2vw, 0.85rem);
+                font-size: {ovr_font};
                 font-weight: 900;
                 color: #0F172A;
                 font-family: 'Teko', sans-serif;
@@ -1140,26 +1208,27 @@ def render_tactical_pitch(
                 border: 1px solid rgba(255, 215, 0, 0.4);
                 padding: 1px 5px;
                 border-radius: 6px;
-                font-size: clamp(0.55rem, 1.6vw, 0.68rem);
+                font-size: {name_font};
                 font-weight: 700;
                 color: #FFFFFF;
                 white-space: nowrap;
                 margin-top: 2px;
-                max-width: clamp(55px, 12vw, 85px);
+                max-width: {name_max_w};
                 overflow: hidden;
                 text-overflow: ellipsis;
                 box-shadow: 0 2px 5px rgba(0,0,0,0.5);
                 font-family: 'Inter', sans-serif;
                 text-align: center;
-            " title="{player}">
-                {player}
+            " title="{safe_player}">
+                {safe_player}
             </div>
         </div>
         """
 
     # Generazione nodi giocatori Squadra B
     nodes_b_html = ""
-    for idx, player in enumerate(team_b[:5]):
+    for idx, player in enumerate(team_b):
+        safe_player = escape(str(player))
         p_ovr = (player_ovrs or {}).get(player)
         p_ovr = "—" if p_ovr is None else p_ovr
         coords = pos_b[idx] if idx < len(pos_b) else {"x": 80, "y": 50, "role": "CEN"}
@@ -1177,8 +1246,8 @@ def render_tactical_pitch(
             pointer-events: none;
         ">
             <div style="
-                width: clamp(26px, 5.5vw, 36px);
-                height: clamp(26px, 5.5vw, 36px);
+                width: {circle_size};
+                height: {circle_size};
                 border-radius: 50%;
                 background: linear-gradient(135deg, #00E5FF 0%, #3B82F6 100%);
                 border: 2px solid #FFFFFF;
@@ -1186,7 +1255,7 @@ def render_tactical_pitch(
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                font-size: clamp(0.72rem, 2vw, 0.85rem);
+                font-size: {ovr_font};
                 font-weight: 900;
                 color: #0F172A;
                 font-family: 'Teko', sans-serif;
@@ -1198,19 +1267,19 @@ def render_tactical_pitch(
                 border: 1px solid rgba(0, 229, 255, 0.4);
                 padding: 1px 5px;
                 border-radius: 6px;
-                font-size: clamp(0.55rem, 1.6vw, 0.68rem);
+                font-size: {name_font};
                 font-weight: 700;
                 color: #FFFFFF;
                 white-space: nowrap;
                 margin-top: 2px;
-                max-width: clamp(55px, 12vw, 85px);
+                max-width: {name_max_w};
                 overflow: hidden;
                 text-overflow: ellipsis;
                 box-shadow: 0 2px 5px rgba(0,0,0,0.5);
                 font-family: 'Inter', sans-serif;
                 text-align: center;
-            " title="{player}">
-                {player}
+            " title="{safe_player}">
+                {safe_player}
             </div>
         </div>
         """
@@ -1419,6 +1488,14 @@ def render_champions_scoreboard(
     else:
         marcatori_html = "<span style='color: #64748B; font-size: 0.78rem;'>Nessun marcatore individuale registrato per questa partita.</span>"
 
+    format_badge_html = ""
+    if sq_a and sq_b:
+        format_badge_html = f"""
+                <span style="background: rgba(0, 229, 255, 0.1); border: 1px solid rgba(0, 229, 255, 0.28); color: #00E5FF; font-size: 0.72rem; font-weight: 800; padding: 3px 8px; border-radius: 8px; text-transform: uppercase; letter-spacing: 0.5px;">
+                    ⚽ {len(sq_a)} VS {len(sq_b)}
+                </span>
+        """
+
     card_html = f"""
     <div class="glass-card" style="padding: clamp(14px, 3vw, 20px); margin-bottom: 1.3rem;">
         <!-- Top Match Info Bar -->
@@ -1427,6 +1504,7 @@ def render_champions_scoreboard(
                 <span style="background: rgba(255,255,255,0.08); color: #94A3B8; font-size: 0.72rem; font-weight: 800; padding: 3px 8px; border-radius: 8px; text-transform: uppercase; letter-spacing: 0.5px;">
                     MATCH #{id_p}
                 </span>
+                {format_badge_html}
                 <span style="color: #94A3B8; font-size: 0.82rem; font-weight: 500;">
                     🗓️ <b>{data_str}</b>
                 </span>

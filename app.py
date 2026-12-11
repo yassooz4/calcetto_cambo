@@ -8,6 +8,7 @@ Stack: Streamlit, Pandas, Google Sheets (gspread), Fallback CSV Locale
 
 import os
 import json
+import math
 from typing import Optional
 from datetime import date, datetime
 import pandas as pd
@@ -586,6 +587,15 @@ def view_gruppo_ristretto(
 # ==============================================================================
 # 4. VISTA B: GENERATORE AUTOMATICO SQUADRE EQUILIBRATE
 # ==============================================================================
+def _clamp_multiselect_state(key: str, valid_options: list, max_count: int) -> None:
+    """Tronca la selezione salvata in session_state quando max_selections scende dopo un cambio formato."""
+    if key in st.session_state and isinstance(st.session_state[key], list):
+        valid_set = set(valid_options)
+        cleaned = [item for item in st.session_state[key] if item in valid_set][:max_count]
+        if cleaned != st.session_state[key]:
+            st.session_state[key] = cleaned
+
+
 def view_generatore_squadre(
     df_giocatori: pd.DataFrame,
     df_partite: pd.DataFrame,
@@ -593,39 +603,57 @@ def view_generatore_squadre(
     df_voti: pd.DataFrame = None
 ):
     st.markdown("<div class='main-title'>⚖️ Generatore Automatico Squadre Equilibrate</div>", unsafe_allow_html=True)
-    st.markdown("<div class='sub-title'>Seleziona 10 giocatori e genera due squadre equilibrate con l'algoritmo ELO</div>", unsafe_allow_html=True)
+    st.markdown("<div class='sub-title'>Seleziona il formato e i giocatori per generare due squadre equilibrate con l'algoritmo ELO</div>", unsafe_allow_html=True)
 
     if not is_admin:
         st.info("🔒 **Accesso Riservato:** La generazione delle formazioni equilibrate è riservata all'**Amministratore**.")
         return
 
+    team_size = st.selectbox(
+        "📐 Formato Partita:",
+        options=logic.SUPPORTED_TEAM_SIZES,
+        index=logic.SUPPORTED_TEAM_SIZES.index(logic.DEFAULT_TEAM_SIZE),
+        format_func=lambda n: f"{n} vs {n} ({2 * n} giocatori)",
+        key="generator_team_size_select",
+    )
+    required_players = 2 * team_size
+
     lista_tutti_giocatori = sorted(df_giocatori["nome_completo"].dropna().unique().tolist()) if not df_giocatori.empty else []
-    if len(lista_tutti_giocatori) < 10:
-        st.info("Servono almeno 10 giocatori nell'anagrafica per generare le squadre.")
+    if len(lista_tutti_giocatori) < required_players:
+        st.info(f"Servono almeno {required_players} giocatori nell'anagrafica per generare le squadre {team_size} vs {team_size} (disponibili: {len(lista_tutti_giocatori)}).")
         return
 
-    st.caption("L'algoritmo combinatorio analizza tutte le 126 possibili suddivisioni dei 10 giocatori selezionati per minimizzare lo scarto di forza ELO tra le due squadre.")
-    selected_ten = st.multiselect(
-        "Seleziona 10 giocatori:",
+    num_combos = math.comb(required_players - 1, team_size - 1)
+    combos_str = f"{num_combos:,}".replace(",", ".")
+    st.caption(f"L'algoritmo combinatorio analizza tutte le {combos_str} possibili suddivisioni dei {required_players} giocatori selezionati per minimizzare lo scarto di forza ELO tra le due squadre.")
+
+    _clamp_multiselect_state("generator_ten_select", lista_tutti_giocatori, required_players)
+    selected_players = st.multiselect(
+        f"Seleziona {required_players} giocatori:",
         options=lista_tutti_giocatori,
-        max_selections=10,
+        max_selections=required_players,
         key="generator_ten_select"
     )
-    st.caption(f"Giocatori selezionati: {len(selected_ten)}/10")
+    st.caption(f"Giocatori selezionati: {len(selected_players)}/{required_players}")
 
-    # Invalida le formazioni quando cambia la selezione.
+    # Invalida le formazioni quando cambia la selezione o il formato.
     previous = st.session_state.get("last_balanced")
-    if previous and set(previous["team_a"] + previous["team_b"]) != set(selected_ten):
+    if previous and (
+        set(previous["team_a"] + previous["team_b"]) != set(selected_players)
+        or len(previous["team_a"]) != team_size
+    ):
         st.session_state.pop("last_balanced", None)
 
     if st.button("⚡ Genera Formazioni Equilibrate", type="primary", use_container_width=True):
-        if len(selected_ten) != 10:
-            st.error(f"❌ Devi selezionare esattamente 10 giocatori (attualmente selezionati: {len(selected_ten)}).")
+        if len(selected_players) != required_players:
+            st.error(f"❌ Devi selezionare esattamente {required_players} giocatori per il formato {team_size} vs {team_size} (attualmente selezionati: {len(selected_players)}).")
         else:
             elo_ratings, _ = logic.calculate_elo_ratings(df_giocatori, df_partite)
-            balanced = logic.balance_teams(selected_ten, elo_ratings)
-            
-            st.session_state["last_balanced"] = balanced
+            balanced = logic.balance_teams(selected_players, elo_ratings, team_size=team_size)
+            if "error" in balanced:
+                st.error(f"❌ {balanced['error']}")
+            else:
+                st.session_state["last_balanced"] = balanced
 
     if "last_balanced" in st.session_state and st.session_state["last_balanced"]:
         res = st.session_state["last_balanced"]
@@ -668,6 +696,10 @@ def view_generatore_squadre(
         if st.button("🚀 Trasferisci formazioni per Registrare la Partita", use_container_width=True):
             st.session_state["prefill_team_a"] = res["team_a"]
             st.session_state["prefill_team_b"] = res["team_b"]
+            st.session_state["prefill_team_size"] = len(res["team_a"])
+            st.session_state.pop("add_match_team_size", None)
+            st.session_state.pop("multiselect_sq_a", None)
+            st.session_state.pop("multiselect_sq_b", None)
             st.session_state["nav_target"] = "➕ Aggiungi Nuova Partita"
             st.success("Formazioni pronte! Spostati nella sezione 'Aggiungi Nuova Partita'.")
             st.rerun()
@@ -690,56 +722,73 @@ def view_add_match(
     is_admin: bool
 ):
     st.markdown("<div class='main-title'>➕ Registra Nuova Partita</div>", unsafe_allow_html=True)
-    st.markdown("<div class='sub-title'>Inserisci data, formazioni 5 vs 5 e gol individuali per i marcatori</div>", unsafe_allow_html=True)
+    st.markdown("<div class='sub-title'>Inserisci data, formato partita, formazioni e gol individuali per i marcatori</div>", unsafe_allow_html=True)
 
     if not is_admin:
         st.warning("🔒 **Accesso Riservato:** Questa operazione è riservata all'Amministratore.")
         return
 
     lista_giocatori = sorted(df_giocatori["nome_completo"].dropna().unique().tolist()) if not df_giocatori.empty else []
-    
-    if len(lista_giocatori) < 10:
-        st.warning(f"⚠️ Servono almeno 10 giocatori registrati nell'anagrafica per creare una partita 5 vs 5. Attualmente disponibili: **{len(lista_giocatori)}**.")
-        st.info("👉 Vai nella sezione **'👥 Anagrafica Giocatori'** per iscrivere nuovi amici.")
+
+    prefill_size = int(st.session_state.get("prefill_team_size", logic.DEFAULT_TEAM_SIZE))
+    size_options = sorted(set(logic.SUPPORTED_TEAM_SIZES + [prefill_size]))
+
+    d_col1, d_col2 = st.columns(2)
+    with d_col1:
+        data_partita = st.date_input("📅 Data Partita", value=date.today())
+    with d_col2:
+        team_size = st.selectbox(
+            "📐 Formato Partita",
+            options=size_options,
+            index=size_options.index(prefill_size),
+            format_func=lambda n: f"{n} vs {n} ({2 * n} giocatori)",
+            key="add_match_team_size",
+        )
+
+    required_players = 2 * team_size
+    if len(lista_giocatori) < required_players:
+        st.warning(f"⚠️ Servono almeno {required_players} giocatori registrati nell'anagrafica per creare una partita {team_size} vs {team_size}. Attualmente disponibili: **{len(lista_giocatori)}**.")
+        st.info("👉 Seleziona un formato più piccolo sopra oppure vai nella sezione **'👤 Anagrafica Giocatori'** per iscrivere nuovi amici.")
         return
 
-    # Prefill da Convocazioni se presente
+    # Prefill da Generatore Squadre se presente
     prefill_a = st.session_state.get("prefill_team_a", [])
     prefill_b = st.session_state.get("prefill_team_b", [])
 
     # Filtra solo quelli effettivamente esistenti in lista_giocatori
-    valid_prefill_a = [p for p in prefill_a if p in lista_giocatori][:5]
-    valid_prefill_b = [p for p in prefill_b if p in lista_giocatori][:5]
+    valid_prefill_a = [p for p in prefill_a if p in lista_giocatori][:team_size]
+    valid_prefill_b = [p for p in prefill_b if p in lista_giocatori][:team_size]
 
-    data_partita = st.date_input("📅 Data Partita", value=date.today())
+    _clamp_multiselect_state("multiselect_sq_a", lista_giocatori, team_size)
+    _clamp_multiselect_state("multiselect_sq_b", lista_giocatori, team_size)
 
     st.markdown("---")
-    st.markdown("#### 👥 Formazioni (Esattamente 5 giocatori per squadra)")
+    st.markdown(f"#### 👥 Formazioni (Esattamente {team_size} giocatori per squadra)")
     
     f_col1, f_col2 = st.columns(2)
     with f_col1:
         st.markdown("##### 🟦 Squadra A")
         sq_a = st.multiselect(
-            "Seleziona i 5 giocatori di Squadra A:",
+            f"Seleziona i {team_size} giocatori di Squadra A:",
             options=lista_giocatori,
             default=valid_prefill_a,
-            max_selections=5,
+            max_selections=team_size,
             key="multiselect_sq_a",
-            help="Seleziona esattamente 5 giocatori"
+            help=f"Seleziona esattamente {team_size} giocatori"
         )
-        st.caption(f"Selezionati: {len(sq_a)}/5")
+        st.caption(f"Selezionati: {len(sq_a)}/{team_size}")
         
     with f_col2:
         st.markdown("##### 🟥 Squadra B")
         sq_b = st.multiselect(
-            "Seleziona i 5 giocatori di Squadra B:",
+            f"Seleziona i {team_size} giocatori di Squadra B:",
             options=lista_giocatori,
             default=valid_prefill_b,
-            max_selections=5,
+            max_selections=team_size,
             key="multiselect_sq_b",
-            help="Seleziona esattamente 5 giocatori"
+            help=f"Seleziona esattamente {team_size} giocatori"
         )
-        st.caption(f"Selezionati: {len(sq_b)}/5")
+        st.caption(f"Selezionati: {len(sq_b)}/{team_size}")
 
     st.markdown("---")
     st.markdown("#### ⚽ Risultato Finale & Marcatori Individuali")
@@ -760,7 +809,7 @@ def view_add_match(
     )
     if not registra_marcatori:
         st.caption("Gara con solo risultato: non entra nelle medie gol di classifica marcatori e OVR.")
-    if registra_marcatori and len(sq_a) == 5 and len(sq_b) == 5:
+    if registra_marcatori and len(sq_a) == team_size and len(sq_b) == team_size:
         st.markdown("##### 🎯 Dettaglio Gol per Giocatore:")
         col_m_a, col_m_b = st.columns(2)
         with col_m_a:
@@ -779,18 +828,18 @@ def view_add_match(
     if submit_partita:
         errori = []
         
-        if len(sq_a) != 5:
-            errori.append(f"La Squadra A deve contenere esattamente 5 giocatori (selezionati: {len(sq_a)}).")
+        if len(sq_a) != team_size:
+            errori.append(f"La Squadra A deve contenere esattamente {team_size} giocatori (selezionati: {len(sq_a)}).")
             
-        if len(sq_b) != 5:
-            errori.append(f"La Squadra B deve contenere esattamente 5 giocatori (selezionati: {len(sq_b)}).")
+        if len(sq_b) != team_size:
+            errori.append(f"La Squadra B deve contenere esattamente {team_size} giocatori (selezionati: {len(sq_b)}).")
             
         duplicati = set(sq_a).intersection(set(sq_b))
         if duplicati:
             errori.append(f"I seguenti giocatori sono in entrambe le squadre: {', '.join(duplicati)}.")
 
         # Validazione quadratura gol individuali vs gol totali
-        if registra_marcatori and len(sq_a) == 5 and len(sq_b) == 5:
+        if registra_marcatori and len(sq_a) == team_size and len(sq_b) == team_size:
             sum_gol_a = sum(marcatori_dict.get(p, 0) for p in sq_a)
             sum_gol_b = sum(marcatori_dict.get(p, 0) for p in sq_b)
 
@@ -835,6 +884,7 @@ def view_add_match(
             # Svuota prefill se era attivo
             st.session_state.pop("prefill_team_a", None)
             st.session_state.pop("prefill_team_b", None)
+            st.session_state.pop("prefill_team_size", None)
             
             st.success("✅ Partita registrata con successo! Rating ELO e classifiche aggiornati.")
             st.balloons()
@@ -986,7 +1036,7 @@ def view_match_history(
 
         # TAB MODIFICA PARTITA
         with tab_admin_edit:
-            st.caption("Modifica data, formazioni 5 vs 5, risultato e **assegna retroattivamente i marcatori individuali** per qualsiasi partita passata.")
+            st.caption("Modifica data, formato, formazioni, risultato e **assegna retroattivamente i marcatori individuali** per qualsiasi partita passata.")
             
             opzioni_edit_partite = {}
             for _, m in df_partite.sort_values(by=["data", "id_partita"], ascending=[False, False]).iterrows():
@@ -1016,12 +1066,31 @@ def view_match_history(
             gol_b_curr = int(match_curr.get("gol_squadra_b", 0))
             marcatori_curr = logic.parse_marcatori(match_curr.get("marcatori", ""))
 
-            registra_marcatori_mod = st.toggle(
-                "Registra i marcatori",
-                value=logic.has_scorer_detail(gol_a_curr, gol_b_curr, match_curr.get("marcatori", "")),
-                key=f"edit_registra_marcatori_{id_partita_da_modificare}",
-                help="Disattiva per tenere la gara con il solo risultato, senza i gol dei singoli giocatori.",
-            )
+            inferred_size = max(len(sq_a_curr), len(sq_b_curr)) or logic.DEFAULT_TEAM_SIZE
+            edit_size_options = sorted(set(logic.SUPPORTED_TEAM_SIZES + [inferred_size]))
+
+            col_opt_size, col_opt_scorers = st.columns(2)
+            with col_opt_size:
+                edit_team_size = st.selectbox(
+                    "📐 Formato Partita",
+                    options=edit_size_options,
+                    index=edit_size_options.index(inferred_size),
+                    format_func=lambda n: f"{n} vs {n} ({2 * n} giocatori)",
+                    key=f"edit_team_size_{id_partita_da_modificare}",
+                )
+            with col_opt_scorers:
+                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                registra_marcatori_mod = st.toggle(
+                    "Registra i marcatori",
+                    value=logic.has_scorer_detail(gol_a_curr, gol_b_curr, match_curr.get("marcatori", "")),
+                    key=f"edit_registra_marcatori_{id_partita_da_modificare}",
+                    help="Disattiva per tenere la gara con il solo risultato, senza i gol dei singoli giocatori.",
+                )
+
+            edit_key_a = f"edit_sq_a_{id_partita_da_modificare}"
+            edit_key_b = f"edit_sq_b_{id_partita_da_modificare}"
+            _clamp_multiselect_state(edit_key_a, lista_tutti_giocatori, edit_team_size)
+            _clamp_multiselect_state(edit_key_b, lista_tutti_giocatori, edit_team_size)
 
             # Form di modifica
             with st.form(f"form_edit_match_{id_partita_da_modificare}", clear_on_submit=False):
@@ -1031,28 +1100,28 @@ def view_match_history(
                 with col_ed_a:
                     st.markdown("##### 🟨 Squadra A")
                     # Assicurati che i default siano nella lista opzioni
-                    valid_sq_a_defs = [p for p in sq_a_curr if p in lista_tutti_giocatori][:5]
+                    valid_sq_a_defs = [p for p in sq_a_curr if p in lista_tutti_giocatori][:edit_team_size]
                     sq_a_mod = st.multiselect(
-                        "5 Giocatori Squadra A:",
+                        f"{edit_team_size} Giocatori Squadra A:",
                         options=lista_tutti_giocatori,
                         default=valid_sq_a_defs,
-                        max_selections=5,
-                        key=f"edit_sq_a_{id_partita_da_modificare}"
+                        max_selections=edit_team_size,
+                        key=edit_key_a
                     )
-                    st.caption(f"Selezionati: {len(sq_a_mod)}/5")
+                    st.caption(f"Selezionati: {len(sq_a_mod)}/{edit_team_size}")
                     gol_a_mod = st.number_input("Gol Totali Squadra A 🟨", min_value=0, max_value=50, value=gol_a_curr, step=1, key=f"edit_gol_a_{id_partita_da_modificare}")
 
                 with col_ed_b:
                     st.markdown("##### 🟦 Squadra B")
-                    valid_sq_b_defs = [p for p in sq_b_curr if p in lista_tutti_giocatori][:5]
+                    valid_sq_b_defs = [p for p in sq_b_curr if p in lista_tutti_giocatori][:edit_team_size]
                     sq_b_mod = st.multiselect(
-                        "5 Giocatori Squadra B:",
+                        f"{edit_team_size} Giocatori Squadra B:",
                         options=lista_tutti_giocatori,
                         default=valid_sq_b_defs,
-                        max_selections=5,
-                        key=f"edit_sq_b_{id_partita_da_modificare}"
+                        max_selections=edit_team_size,
+                        key=edit_key_b
                     )
-                    st.caption(f"Selezionati: {len(sq_b_mod)}/5")
+                    st.caption(f"Selezionati: {len(sq_b_mod)}/{edit_team_size}")
                     gol_b_mod = st.number_input("Gol Totali Squadra B 🟦", min_value=0, max_value=50, value=gol_b_curr, step=1, key=f"edit_gol_b_{id_partita_da_modificare}")
 
                 st.markdown("##### 🎯 Assegnazione Gol Individuali Marcatori")
@@ -1077,10 +1146,10 @@ def view_match_history(
 
                 if salva_modifiche_btn:
                     errs = []
-                    if len(sq_a_mod) != 5:
-                        errs.append(f"La Squadra A deve contenere esattamente 5 giocatori (selezionati: {len(sq_a_mod)}).")
-                    if len(sq_b_mod) != 5:
-                        errs.append(f"La Squadra B deve contenere esattamente 5 giocatori (selezionati: {len(sq_b_mod)}).")
+                    if len(sq_a_mod) != edit_team_size:
+                        errs.append(f"La Squadra A deve contenere esattamente {edit_team_size} giocatori (selezionati: {len(sq_a_mod)}).")
+                    if len(sq_b_mod) != edit_team_size:
+                        errs.append(f"La Squadra B deve contenere esattamente {edit_team_size} giocatori (selezionati: {len(sq_b_mod)}).")
                     
                     dupls = set(sq_a_mod).intersection(set(sq_b_mod))
                     if dupls:
