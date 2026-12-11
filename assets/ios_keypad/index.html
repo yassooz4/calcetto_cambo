@@ -148,6 +148,13 @@
       transform: scale(1.12);
     }
 
+    .pin-dot.submitting {
+      border-color: #00E5FF;
+      background: #00E5FF;
+      box-shadow: 0 0 12px rgba(0, 229, 255, 0.8), 0 0 20px rgba(0, 229, 255, 0.45);
+      transform: scale(1.12);
+    }
+
     .pin-dot.success {
       border-color: #00E676;
       background: #00E676;
@@ -495,6 +502,9 @@
       let pinBuffer = "";
       let isBusy = false;
       let errorTimeout = null;
+      let submitResetTimer = null;
+      let lastHandledErrorKey = null;
+      let lastPointerTs = 0;
 
       const dots = [
         document.getElementById("dot0"),
@@ -537,7 +547,7 @@
           if (i < pinBuffer.length) {
             dots[i].classList.add("filled");
           } else {
-            dots[i].classList.remove("filled", "success", "error");
+            dots[i].classList.remove("filled", "submitting", "success", "error");
           }
         }
 
@@ -551,11 +561,15 @@
 
       // Mostra errore con animazione Shake iOS
       function triggerShakeError(message) {
+        if (submitResetTimer) {
+          clearTimeout(submitResetTimer);
+          submitResetTimer = null;
+        }
         isBusy = true;
         
         // Colora i cerchi di rosso e attiva shake
         dots.forEach(d => {
-          d.classList.remove("filled", "success");
+          d.classList.remove("filled", "submitting", "success");
           d.classList.add("error");
         });
         pinContainer.classList.add("shake-animation");
@@ -565,6 +579,7 @@
           errorPill.querySelector("span").textContent = "⚠️ " + message;
         }
         errorPill.classList.add("visible");
+        updateHeight();
 
         // Reset dopo la fine dell'animazione shake (450ms)
         setTimeout(() => {
@@ -572,33 +587,34 @@
           pinBuffer = "";
           updateDotsVisual();
           isBusy = false;
-        }, 500);
+        }, 460);
 
-        // Nascondi il messaggio di errore dopo 2.5 secondi
+        // Nascondi il messaggio di errore dopo 4 secondi
         if (errorTimeout) clearTimeout(errorTimeout);
         errorTimeout = setTimeout(() => {
           errorPill.classList.remove("visible");
-        }, 2500);
+        }, 4000);
       }
 
-      // Trigger successo: cerchietti verdi brillanti e invio a Streamlit
-      function triggerSuccess(pin) {
+      // Invio PIN a Streamlit con stato neutro di verifica (nessun falso verde pre-verifica)
+      function submitPin(pin) {
         isBusy = true;
         dots.forEach(d => {
           d.classList.remove("error");
-          d.classList.add("success");
+          d.classList.add("submitting");
         });
         errorPill.classList.remove("visible");
 
-        // Breve ritardo per godere del feedback visivo prima del rerender
         setTimeout(() => {
-          setComponentValue({pin: pin, nonce: Date.now()});
-          setTimeout(() => {
+          setComponentValue({ pin: pin, nonce: Date.now() });
+          if (submitResetTimer) clearTimeout(submitResetTimer);
+          submitResetTimer = setTimeout(() => {
             pinBuffer = "";
             isBusy = false;
+            dots.forEach(d => d.classList.remove("submitting"));
             updateDotsVisual();
-          }, 600);
-        }, 120);
+          }, 1200);
+        }, 60);
       }
 
       // Inserimento cifra
@@ -611,10 +627,10 @@
         pinBuffer += digit;
         updateDotsVisual();
 
-        // Al raggiungimento della 4ª cifra: validazione istantanea
+        // Al raggiungimento della 4ª cifra: invio immediato al server per verifica
         if (pinBuffer.length === 4) {
           const entered = pinBuffer;
-          triggerSuccess(entered);
+          submitPin(entered);
         }
       }
 
@@ -633,36 +649,47 @@
         updateDotsVisual();
       }
 
-      // Setup Event Listeners Keypad (Click & Touch)
+      // Setup Event Listeners Keypad (Pointerdown immediato su mobile/desktop + Click fallback accessibile)
       document.querySelectorAll(".keypad-btn").forEach(btn => {
         const digit = btn.getAttribute("data-digit");
-        
-        // Touch & Click handling
+
+        if (window.PointerEvent) {
+          btn.addEventListener("pointerdown", function (e) {
+            if (e.pointerType === "mouse" && e.button !== 0) return;
+            e.preventDefault();
+            lastPointerTs = Date.now();
+            btn.classList.add("active");
+            addDigit(digit);
+          });
+          const clearActive = () => btn.classList.remove("active");
+          btn.addEventListener("pointerup", clearActive);
+          btn.addEventListener("pointercancel", clearActive);
+          btn.addEventListener("pointerleave", clearActive);
+        }
+
         btn.addEventListener("click", function (e) {
           e.preventDefault();
+          if (Date.now() - lastPointerTs < 450) return;
           addDigit(digit);
         });
-
-        btn.addEventListener("touchstart", function (e) {
-          btn.classList.add("active");
-        }, { passive: true });
-
-        btn.addEventListener("touchend", function (e) {
-          btn.classList.remove("active");
-        }, { passive: true });
-
-        btn.addEventListener("touchcancel", function (e) {
-          btn.classList.remove("active");
-        }, { passive: true });
       });
 
-      // Tasto Cancella Click & Touch
+      // Tasto Cancella Pointer & Click
+      if (window.PointerEvent) {
+        btnDelete.addEventListener("pointerdown", function (e) {
+          if (e.pointerType === "mouse" && e.button !== 0) return;
+          e.preventDefault();
+          lastPointerTs = Date.now();
+          deleteDigit();
+        });
+      }
       btnDelete.addEventListener("click", function (e) {
         e.preventDefault();
+        if (Date.now() - lastPointerTs < 450) return;
         deleteDigit();
       });
 
-      // Ascolto Tastiera Fisica (Locale e Parent Window)
+      // Ascolto Tastiera Fisica (Locale e Parent Window con deduplicazione listener)
       function handleKeyboardInput(e) {
         if (e.defaultPrevented) return;
 
@@ -679,10 +706,25 @@
 
       window.addEventListener("keydown", handleKeyboardInput);
 
-      // Collega l'ascoltatore tastiera anche alla finestra padre Streamlit
+      // Collega l'ascoltatore tastiera alla finestra padre rimuovendo eventuali handler orfani
+      function detachParentKeyHandler() {
+        try {
+          if (window.parent && window.parent !== window && window.parent.__calcettoPinKeyHandler) {
+            window.parent.removeEventListener("keydown", window.parent.__calcettoPinKeyHandler);
+            window.parent.__calcettoPinKeyHandler = null;
+          }
+        } catch (err) {
+          // Cross-origin security fallback
+        }
+      }
+
       try {
         if (window.parent && window.parent !== window) {
+          detachParentKeyHandler();
+          window.parent.__calcettoPinKeyHandler = handleKeyboardInput;
           window.parent.addEventListener("keydown", handleKeyboardInput);
+          window.addEventListener("pagehide", detachParentKeyHandler);
+          window.addEventListener("beforeunload", detachParentKeyHandler);
         }
       } catch (err) {
         // Cross-origin security fallback
@@ -698,7 +740,16 @@
         if (args.subtitle) subtitleEl.innerHTML = args.subtitle;
         if (args.starball_src) starballImg.src = args.starball_src;
         if (args.storage_source && storageSourceEl) storageSourceEl.textContent = args.storage_source;
-        if (args.error_msg) triggerShakeError(args.error_msg);
+
+        if (args.error_msg) {
+          const errKey = args.error_nonce ? String(args.error_nonce) : String(args.error_msg);
+          if (errKey !== lastHandledErrorKey) {
+            lastHandledErrorKey = errKey;
+            triggerShakeError(args.error_msg);
+          }
+        } else if (!args.error_nonce) {
+          lastHandledErrorKey = null;
+        }
 
         updateHeight();
       }

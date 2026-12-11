@@ -145,7 +145,7 @@ streamlit run app.py
 ## Verifiche
 
 ```bash
-python -m unittest -q test_voting.py test_voting_ui.py test_ovr.py test_ovr_ui.py test_result_only.py test_team_sizes.py
+python -m unittest -q test_login_and_storage.py test_team_sizes.py test_voting.py test_voting_ui.py test_ovr.py test_ovr_ui.py test_result_only.py
 ```
 
 I test usano giocatori fittizi e archivi isolati; non accedono ai dati di produzione.

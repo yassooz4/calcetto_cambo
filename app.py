@@ -42,44 +42,73 @@ ui_components.inject_custom_theme()
 # ==============================================================================
 PIN_VIEWER = "5678"
 
+
+def _has_configured_secrets() -> bool:
+    """Restituisce True se st.secrets contiene almeno una chiave configurata."""
+    try:
+        return bool(hasattr(st, "secrets") and len(st.secrets) > 0)
+    except Exception:
+        return False
+
+
 def render_pin_gate():
     """Mostra la schermata di login con verifica PIN interattiva in stile Apple iOS Lockscreen Keypad."""
     # Recupero stato persistenza per indicatore card e diagnostica
     _, _, _, _, storage_source, storage_error = storage.load_data()
 
+    # Consuma subito l'errore pendente così non resta incastrato nei rerun successivi
+    pending_error = st.session_state.pop("pin_error", None)
+    if isinstance(pending_error, dict):
+        err_msg = str(pending_error.get("msg", ""))
+        err_nonce = pending_error.get("nonce")
+    elif pending_error:
+        err_msg = str(pending_error)
+        err_nonce = st.session_state.get("last_pin_event")
+    else:
+        err_msg = ""
+        err_nonce = None
+
     pin_event = ui_components.render_ios_pin_keypad(
         title="Inserisci il codice PIN",
         subtitle="4 digit code per sbloccare l'applicazione",
         storage_source=storage_source,
-        error_msg=st.session_state.get("pin_error", "")
+        error_msg=err_msg,
+        error_nonce=err_nonce
     )
     
     if pin_event and pin_event["nonce"] != st.session_state.get("last_pin_event"):
         st.session_state["last_pin_event"] = pin_event["nonce"]
-        entered_pin = pin_event["pin"]
+        entered_pin = str(pin_event["pin"]).strip()
+
+        # Il PIN pubblico Viewer (5678) resta sempre accessibile anche dopo tentativi Admin errati
+        if voting.hmac.compare_digest(entered_pin, PIN_VIEWER):
+            st.session_state["authenticated"] = True
+            st.session_state["user_role"] = "viewer"
+            st.session_state.pop("admin_signature", None)
+            st.session_state.pop("pin_error", None)
+            st.rerun()
+
         try:
             voting.check_attempts("app")
             secret_pin = voting.admin_pin()
             if secret_pin and voting.hmac.compare_digest(entered_pin, secret_pin):
+                voting.clear_attempts("app")
                 st.session_state["authenticated"] = True
                 st.session_state["user_role"] = "admin"
                 st.session_state["admin_signature"] = voting.admin_signature()
-            elif voting.hmac.compare_digest(entered_pin, PIN_VIEWER):
-                st.session_state["authenticated"] = True
-                st.session_state["user_role"] = "viewer"
-                st.session_state.pop("admin_signature", None)
+                st.session_state.pop("pin_error", None)
+            elif secret_pin is None:
+                raise voting.VotingError("PIN Admin non configurato nei Secrets (aggiungi [auth] admin_pin)")
             else:
                 voting.failed_attempt("app")
                 raise voting.VotingError("Passcode non valido")
         except voting.VotingError as error:
-            st.session_state["pin_error"] = str(error)
-        else:
-            st.session_state.pop("pin_error", None)
+            st.session_state["pin_error"] = {"msg": str(error), "nonce": pin_event["nonce"]}
         st.rerun()
 
-    # Diagnostica di connessione Google Sheets (solo in caso di fallback o errore)
+    # Diagnostica di connessione Google Sheets (espansa automaticamente se ci sono secrets ma la connessione fallisce)
     if storage_error and storage_source != "Google Sheets (Cloud)":
-        with st.expander("⚠️ Diagnostica Connessione Google Sheets", expanded=False):
+        with st.expander("⚠️ Diagnostica Connessione Google Sheets", expanded=_has_configured_secrets()):
             st.warning(f"**Dettaglio Fallback:**\n\n{storage_error}")
             if st.button("🔄 Ricarica / Riprova GSheets", key="btn_retry_gsheets_pin", use_container_width=True):
                 st.cache_data.clear()

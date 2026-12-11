@@ -1699,7 +1699,8 @@ def render_ios_pin_keypad(
     subtitle: str = "4 digit code per sbloccare l'applicazione",
     storage_source: str = "Google Sheets (Cloud)",
     key: str = "ios_lockscreen_keypad",
-    error_msg: str = ""
+    error_msg: str = "",
+    error_nonce: Optional[Any] = None
 ) -> Optional[dict]:
     """
     Renderizza il Tastierino Numerico interattivo in stile Apple iOS Lockscreen (Passcode UI).
@@ -1722,6 +1723,7 @@ def render_ios_pin_keypad(
         starball_src=starball_src,
         storage_source=storage_source,
         error_msg=error_msg,
+        error_nonce=error_nonce,
         default=None,
         key=key
     )

@@ -6,6 +6,8 @@ Gestione I/O per giocatori, partite, convocazioni e votazioni
 """
 
 import os
+import json
+import base64
 from datetime import date, datetime
 import pandas as pd
 import streamlit as st
@@ -119,34 +121,45 @@ VOTI_DEFAULT = [
 # ==============================================================================
 # GOOGLE SHEETS HELPER & DIAGNOSTICA
 # ==============================================================================
-def sanitize_private_key(raw_pk: str) -> str:
-    """
-    Sanitizza e normalizza una chiave privata RSA/Service Account Google:
-    1. Rimuove apici esterni extra (singoli, doppi, tripli apici da configurazioni multiline TOML).
-    2. Risolve le sequenze di escape (\\n -> \n, \\r -> \r).
-    3. Estrae il payload Base64 pulito (rimuovendo spazi, newlines e caratteri spuri non Base64 come punti).
-    4. Ricostruisce il blocco PEM standard con header -----BEGIN PRIVATE KEY-----, righe a 64 char e footer -----END PRIVATE KEY-----.
-    """
+def _normalize_private_key_minimal(raw_pk: str) -> str:
+    """Normalizzazione leggera: rimuove apici esterni e converte sequenze \\n in newline reali preservando l'header PEM originale."""
     if not raw_pk:
         return ""
-
     pk = str(raw_pk).strip()
-
-    # Rimuove apici esterni (singoli, doppi o tripli)
     for _ in range(3):
         pk = pk.strip()
         if (pk.startswith('"""') and pk.endswith('"""')) or (pk.startswith("'''") and pk.endswith("'''")):
             pk = pk[3:-3].strip()
         elif (pk.startswith('"') and pk.endswith('"')) or (pk.startswith("'") and pk.endswith("'")):
             pk = pk[1:-1].strip()
-
-    # Risolve sequenze di escape
     pk = pk.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.strip() for line in pk.splitlines() if line.strip()]
+    return "\n".join(lines) + ("\n" if lines else "")
 
-    # Gestione delimitatori PEM
+
+def sanitize_private_key(raw_pk: str) -> str:
+    """
+    Sanitizza e normalizza una chiave privata RSA/Service Account Google:
+    1. Rimuove apici esterni extra (singoli, doppi, tripli apici da configurazioni multiline TOML).
+    2. Risolve le sequenze di escape (\\n -> \n, \\r -> \r).
+    3. Preserva il tipo di header PEM originale (PRIVATE KEY vs RSA PRIVATE KEY).
+    4. Estrae il payload Base64 pulito, ripara eventuale padding '=' mancante e ricostruisce righe a 64 caratteri.
+    """
+    if not raw_pk:
+        return ""
+
+    pk = _normalize_private_key_minimal(raw_pk)
+
+    # Gestione delimitatori PEM preservando PKCS#1 vs PKCS#8
     import re
-    begin_match = re.search(r"-----BEGIN[^-]+-----", pk)
-    end_match = re.search(r"-----END[^-]+-----", pk)
+    begin_match = re.search(r"-----BEGIN([^-]+)-----", pk)
+    end_match = re.search(r"-----END([^-]+)-----", pk)
+
+    key_label = "PRIVATE KEY"
+    if begin_match and "RSA PRIVATE KEY" in begin_match.group(1).upper():
+        key_label = "RSA PRIVATE KEY"
+    elif end_match and "RSA PRIVATE KEY" in end_match.group(1).upper():
+        key_label = "RSA PRIVATE KEY"
 
     if begin_match and end_match:
         body = pk[begin_match.end():end_match.start()]
@@ -157,21 +170,57 @@ def sanitize_private_key(raw_pk: str) -> str:
     else:
         body = pk
 
-    # Rimuove qualsiasi carattere non Base64 standard (A-Z, a-z, 0-9, +, /, =)
-    clean_body = re.sub(r"[^A-Za-z0-9+/=]", "", body)
+    # Estrae i soli caratteri Base64 e ripara eventuale padding '=' troncato
+    clean_core = re.sub(r"[^A-Za-z0-9+/]", "", body)
 
-    if clean_body:
+    if clean_core:
+        rem = len(clean_core) % 4
+        if rem == 1:
+            # Lunghezza Base64 non valida: mantieni pulizia standard senza alterare
+            clean_body = re.sub(r"[^A-Za-z0-9+/=]", "", body)
+        else:
+            padding = "=" * ((4 - rem) % 4)
+            clean_body = clean_core + padding
         chunk_size = 64
         lines = [clean_body[i:i + chunk_size] for i in range(0, len(clean_body), chunk_size)]
-        return "-----BEGIN PRIVATE KEY-----\n" + "\n".join(lines) + "\n-----END PRIVATE KEY-----\n"
+        return f"-----BEGIN {key_label}-----\n" + "\n".join(lines) + f"\n-----END {key_label}-----\n"
 
     # Fallback se non è stato possibile estrarre un body
     pk = pk.strip()
     if not pk.startswith("-----BEGIN"):
-        pk = "-----BEGIN PRIVATE KEY-----\n" + pk
+        pk = f"-----BEGIN {key_label}-----\n" + pk
     if not pk.endswith("-----"):
-        pk = pk + "\n-----END PRIVATE KEY-----\n"
+        pk = pk + f"\n-----END {key_label}-----\n"
     return pk
+
+
+def _try_parse_json_or_b64_secret(val) -> dict:
+    """Decodifica un segreto Service Account fornito come stringa JSON intera o Base64."""
+    if not isinstance(val, str):
+        return {}
+    raw = val.strip()
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            try:
+                parsed = json.loads(raw, strict=False)
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+    # Tentativo decodifica Base64 di un JSON
+    if len(raw) > 80 and " " not in raw and "\n" not in raw:
+        try:
+            decoded = base64.b64decode(raw).decode("utf-8")
+            if decoded.strip().startswith("{"):
+                parsed = json.loads(decoded, strict=False)
+                return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            pass
+    return {}
 
 
 def get_gsheets_config():
@@ -226,11 +275,36 @@ def get_gsheets_config():
                 sections_to_check.append(dict(st.secrets["gspread"]))
             except Exception:
                 pass
+
+        # Supporto JSON intero / Base64 in chiavi singole (gcp_service_account, service_account, gcp_base64)
+        for blob_key in ("gcp_service_account", "service_account", "gsheets_json", "gcp_base64"):
+            try:
+                if blob_key in st.secrets and isinstance(st.secrets[blob_key], str):
+                    parsed_blob = _try_parse_json_or_b64_secret(st.secrets[blob_key])
+                    if parsed_blob:
+                        sections_to_check.append(parsed_blob)
+            except Exception:
+                pass
             
         # Radice st.secrets (solo valori scalari/stringhe o chiavi dirette)
         try:
             root_dict = {k: st.secrets[k] for k in st.secrets.keys() if not hasattr(st.secrets[k], "keys")}
             sections_to_check.append(root_dict)
+        except Exception:
+            pass
+
+        # Fallback su qualsiasi altra sotto-sezione TOML (es. se [auth] è stato aggiunto sopra le chiavi Google senza header [connections.gsheets])
+        try:
+            for top_k in st.secrets.keys():
+                if top_k in {"gcp_service_account", "service_account", "gspread"}:
+                    continue
+                top_val = st.secrets[top_k]
+                if hasattr(top_val, "keys"):
+                    sections_to_check.append(dict(top_val))
+                    for sub_k in top_val.keys():
+                        sub_val = top_val[sub_k]
+                        if hasattr(sub_val, "keys"):
+                            sections_to_check.append(dict(sub_val))
         except Exception:
             pass
 
@@ -293,8 +367,10 @@ def get_gsheets_config():
         if "auth_uri" not in sa_info:
             sa_info["auth_uri"] = "https://accounts.google.com/o/oauth2/auth"
             
-        # Sanitizzazione e normalizzazione avanzata della chiave privata RSA
-        sa_info["private_key"] = sanitize_private_key(sa_info["private_key"])
+        # Conserva copia con normalizzazione minimale e versione sanitizzata completa
+        raw_original_pk = sa_info["private_key"]
+        sa_info["_minimal_private_key"] = _normalize_private_key_minimal(raw_original_pk)
+        sa_info["private_key"] = sanitize_private_key(raw_original_pk)
 
         return sa_info, spreadsheet_target, None
 
@@ -324,10 +400,24 @@ def get_gsheets_spreadsheet():
     if not sa_info or not spreadsheet_target:
         return None, "Configurazione Google Sheets non disponibile nei segreti."
         
-    try:
-        creds = Credentials.from_service_account_info(sa_info, scopes=SCOPES)
-    except Exception as e:
-        return None, f"Errore inizializzazione Google Credentials: {type(e).__name__} - {str(e)}"
+    minimal_pk = sa_info.get("_minimal_private_key") or sa_info.get("private_key", "")
+    sanitized_pk = sa_info.get("private_key", "")
+    clean_sa = {k: v for k, v in sa_info.items() if not k.startswith("_")}
+
+    creds = None
+    last_cred_err = None
+    for candidate_pk in [minimal_pk, sanitized_pk]:
+        if not candidate_pk:
+            continue
+        attempt_info = dict(clean_sa, private_key=candidate_pk)
+        try:
+            creds = Credentials.from_service_account_info(attempt_info, scopes=SCOPES)
+            break
+        except Exception as e:
+            last_cred_err = e
+
+    if creds is None:
+        return None, f"Errore inizializzazione Google Credentials: {type(last_cred_err).__name__} - {str(last_cred_err)}"
 
     try:
         client = gspread.authorize(creds)
@@ -456,69 +546,83 @@ def _sanitize_boolean_series(series: pd.Series) -> pd.Series:
 
 
 # ==============================================================================
-# CARICAMENTO DATI (CON CACHE E SANITIZZAZIONE)
+# CARICAMENTO DATI (CON CACHE SOLO SU SUCCESSO CLOUD E SANITIZZAZIONE)
 # ==============================================================================
 @st.cache_data(ttl=300)
+def _load_gsheets_data_cached():
+    """
+    Carica e sanitizza le 4 tabelle da Google Sheets con cache di 5 minuti.
+    In caso di errore solleva RuntimeError così Streamlit NON mette in cache il fallimento.
+    """
+    sh, gsheets_err = get_gsheets_spreadsheet()
+    if sh is None:
+        raise RuntimeError(gsheets_err or "Connessione a Google Sheets non disponibile.")
+
+    try:
+        # 1. Giocatori
+        cols_gio = ["id_giocatore", "nome_completo", "data_creazione", "in_gruppo_ristretto"]
+        df_giocatori = read_worksheet_as_df(sh, "giocatori", cols_gio)
+        if "nome_completo" in df_giocatori.columns:
+            df_giocatori = df_giocatori.dropna(subset=["nome_completo"])
+            df_giocatori = df_giocatori[df_giocatori["nome_completo"].astype(str).str.strip() != ""]
+        if not df_giocatori.empty:
+            if "id_giocatore" in df_giocatori.columns:
+                df_giocatori["id_giocatore"] = pd.to_numeric(df_giocatori["id_giocatore"], errors="coerce").fillna(0).astype(int)
+            if "in_gruppo_ristretto" in df_giocatori.columns:
+                df_giocatori["in_gruppo_ristretto"] = _sanitize_boolean_series(df_giocatori["in_gruppo_ristretto"])
+            else:
+                df_giocatori["in_gruppo_ristretto"] = False
+
+        # 2. Partite
+        cols_par = ["id_partita", "data", "squadra_a_giocatori", "squadra_b_giocatori", "gol_squadra_a", "gol_squadra_b", "esito", "marcatori"]
+        df_partite = read_worksheet_as_df(sh, "partite", cols_par)
+        if "id_partita" in df_partite.columns:
+            df_partite = df_partite.dropna(subset=["id_partita"])
+            df_partite = df_partite[df_partite["id_partita"].astype(str).str.strip() != ""]
+        if not df_partite.empty:
+            if "id_partita" in df_partite.columns:
+                df_partite["id_partita"] = pd.to_numeric(df_partite["id_partita"], errors="coerce").fillna(0).astype(int)
+            if "gol_squadra_a" in df_partite.columns:
+                df_partite["gol_squadra_a"] = pd.to_numeric(df_partite["gol_squadra_a"], errors="coerce").fillna(0).astype(int)
+            if "gol_squadra_b" in df_partite.columns:
+                df_partite["gol_squadra_b"] = pd.to_numeric(df_partite["gol_squadra_b"], errors="coerce").fillna(0).astype(int)
+            if "marcatori" not in df_partite.columns:
+                df_partite["marcatori"] = "{}"
+
+        # 3. Convocazioni
+        cols_conv = ["id_convocazione", "data_partita", "ora_partita", "luogo", "stato", "presenti", "assenti"]
+        df_convocazioni = read_worksheet_as_df(sh, "convocazioni", cols_conv)
+        if not df_convocazioni.empty and "id_convocazione" in df_convocazioni.columns:
+            df_convocazioni["id_convocazione"] = pd.to_numeric(df_convocazioni["id_convocazione"], errors="coerce").fillna(0).astype(int)
+
+        # 4. Voti
+        cols_voti = ["id_voto", "id_partita", "votante", "giocatore", "voto", "commento", "timestamp"]
+        df_voti = read_worksheet_as_df(sh, "voti", cols_voti)
+        if not df_voti.empty:
+            if "id_voto" in df_voti.columns:
+                df_voti["id_voto"] = pd.to_numeric(df_voti["id_voto"], errors="coerce").fillna(0).astype(int)
+            if "id_partita" in df_voti.columns:
+                df_voti["id_partita"] = pd.to_numeric(df_voti["id_partita"], errors="coerce").fillna(0).astype(int)
+            if "voto" in df_voti.columns:
+                df_voti["voto"] = pd.to_numeric(df_voti["voto"], errors="coerce").fillna(0.0)
+
+        return df_giocatori, df_partite, df_convocazioni, df_voti
+    except Exception as e:
+        raise RuntimeError(f"Errore lettura tabelle dallo Spreadsheet: {type(e).__name__} - {str(e)}") from e
+
+
 def load_data():
     """
     Carica i dataframe di tutte le tabelle: giocatori, partite, convocazioni, voti.
-    Usa Google Sheets tramite gspread se configurato, altrimenti usa il fallback locale CSV.
+    Usa Google Sheets tramite gspread se configurato (cachando solo le letture valide),
+    altrimenti usa il fallback locale CSV senza congelare gli errori in cache per 5 minuti.
     Restituisce: (df_giocatori, df_partite, df_convocazioni, df_voti, storage_source, storage_error)
     """
-    sh, gsheets_err = get_gsheets_spreadsheet()
-    
-    if sh is not None:
-        try:
-            # 1. Giocatori
-            cols_gio = ["id_giocatore", "nome_completo", "data_creazione", "in_gruppo_ristretto"]
-            df_giocatori = read_worksheet_as_df(sh, "giocatori", cols_gio)
-            if "nome_completo" in df_giocatori.columns:
-                df_giocatori = df_giocatori.dropna(subset=["nome_completo"])
-                df_giocatori = df_giocatori[df_giocatori["nome_completo"].astype(str).str.strip() != ""]
-            if not df_giocatori.empty:
-                if "id_giocatore" in df_giocatori.columns:
-                    df_giocatori["id_giocatore"] = pd.to_numeric(df_giocatori["id_giocatore"], errors="coerce").fillna(0).astype(int)
-                if "in_gruppo_ristretto" in df_giocatori.columns:
-                    df_giocatori["in_gruppo_ristretto"] = _sanitize_boolean_series(df_giocatori["in_gruppo_ristretto"])
-                else:
-                    df_giocatori["in_gruppo_ristretto"] = False
-
-            # 2. Partite
-            cols_par = ["id_partita", "data", "squadra_a_giocatori", "squadra_b_giocatori", "gol_squadra_a", "gol_squadra_b", "esito", "marcatori"]
-            df_partite = read_worksheet_as_df(sh, "partite", cols_par)
-            if "id_partita" in df_partite.columns:
-                df_partite = df_partite.dropna(subset=["id_partita"])
-                df_partite = df_partite[df_partite["id_partita"].astype(str).str.strip() != ""]
-            if not df_partite.empty:
-                if "id_partita" in df_partite.columns:
-                    df_partite["id_partita"] = pd.to_numeric(df_partite["id_partita"], errors="coerce").fillna(0).astype(int)
-                if "gol_squadra_a" in df_partite.columns:
-                    df_partite["gol_squadra_a"] = pd.to_numeric(df_partite["gol_squadra_a"], errors="coerce").fillna(0).astype(int)
-                if "gol_squadra_b" in df_partite.columns:
-                    df_partite["gol_squadra_b"] = pd.to_numeric(df_partite["gol_squadra_b"], errors="coerce").fillna(0).astype(int)
-                if "marcatori" not in df_partite.columns:
-                    df_partite["marcatori"] = "{}"
-
-            # 3. Convocazioni
-            cols_conv = ["id_convocazione", "data_partita", "ora_partita", "luogo", "stato", "presenti", "assenti"]
-            df_convocazioni = read_worksheet_as_df(sh, "convocazioni", cols_conv)
-            if not df_convocazioni.empty and "id_convocazione" in df_convocazioni.columns:
-                df_convocazioni["id_convocazione"] = pd.to_numeric(df_convocazioni["id_convocazione"], errors="coerce").fillna(0).astype(int)
-
-            # 4. Voti
-            cols_voti = ["id_voto", "id_partita", "votante", "giocatore", "voto", "commento", "timestamp"]
-            df_voti = read_worksheet_as_df(sh, "voti", cols_voti)
-            if not df_voti.empty:
-                if "id_voto" in df_voti.columns:
-                    df_voti["id_voto"] = pd.to_numeric(df_voti["id_voto"], errors="coerce").fillna(0).astype(int)
-                if "id_partita" in df_voti.columns:
-                    df_voti["id_partita"] = pd.to_numeric(df_voti["id_partita"], errors="coerce").fillna(0).astype(int)
-                if "voto" in df_voti.columns:
-                    df_voti["voto"] = pd.to_numeric(df_voti["voto"], errors="coerce").fillna(0.0)
-
-            return df_giocatori, df_partite, df_convocazioni, df_voti, "Google Sheets (Cloud)", None
-        except Exception as e:
-            gsheets_err = f"Errore lettura tabelle dallo Spreadsheet: {type(e).__name__} - {str(e)}"
+    try:
+        df_giocatori, df_partite, df_convocazioni, df_voti = _load_gsheets_data_cached()
+        return df_giocatori, df_partite, df_convocazioni, df_voti, "Google Sheets (Cloud)", None
+    except Exception as e:
+        gsheets_err = str(e)
 
     # Fallback locale CSV
     init_local_storage()

@@ -26,11 +26,69 @@ class VotingError(Exception):
     pass
 
 
-def admin_pin():
+def _iter_secret_mappings(container):
+    """Restituisce i dizionari di segreti in ordine di priorità senza mai sollevare eccezioni."""
+    mappings = []
+    if container is None:
+        return mappings
+
+    # 1. Sezione dedicata [auth]
     try:
-        pin = str(st.secrets["auth"]["admin_pin"])
-    except (KeyError, FileNotFoundError):
+        if "auth" in container and hasattr(container["auth"], "keys"):
+            mappings.append(container["auth"])
+    except Exception:
+        pass
+
+    # 2. Chiavi scalari alla radice di st.secrets
+    try:
+        root_scalars = {}
+        for k in container.keys():
+            val = container[k]
+            if not hasattr(val, "keys"):
+                root_scalars[k] = val
+        if root_scalars:
+            mappings.append(root_scalars)
+    except Exception:
+        pass
+
+    # 3. Qualsiasi altra sotto-sezione TOML (es. [connections.gsheets] se incollato in coda)
+    try:
+        for k in container.keys():
+            if k == "auth":
+                continue
+            val = container[k]
+            if hasattr(val, "keys"):
+                mappings.append(val)
+                for sub_k in val.keys():
+                    sub_val = val[sub_k]
+                    if hasattr(sub_val, "keys"):
+                        mappings.append(sub_val)
+    except Exception:
+        pass
+
+    return mappings
+
+
+def _find_auth_secret(*names):
+    try:
+        secrets_obj = getattr(st, "secrets", None)
+    except Exception:
         return None
+    for mapping in _iter_secret_mappings(secrets_obj):
+        for name in names:
+            try:
+                if name in mapping and mapping[name] is not None:
+                    return mapping[name]
+            except Exception:
+                continue
+    return None
+
+
+def admin_pin():
+    raw = _find_auth_secret("admin_pin", "pin_admin", "PIN_ADMIN")
+    if raw is None or isinstance(raw, bool):
+        return None
+    pin = str(raw).strip().strip('"').strip("'").strip()
     if not re.fullmatch(r"[0-9]{4}", pin) or pin in {"5678", "8765"}:
         return None
     return pin
@@ -54,10 +112,13 @@ def require_admin():
 
 
 def cipher():
+    raw_key = _find_auth_secret("voting_key", "VOTING_KEY")
+    if raw_key is None:
+        raise VotingError("Le votazioni riservate devono essere configurate dall'amministratore nei Secrets di Streamlit.")
     try:
-        key = str(st.secrets["auth"]["voting_key"])
+        key = str(raw_key).strip().strip('"').strip("'").strip()
         return Fernet(key.encode("ascii"))
-    except (KeyError, FileNotFoundError, ValueError, UnicodeError):
+    except (ValueError, UnicodeError, TypeError):
         raise VotingError("Le votazioni riservate devono essere configurate dall'amministratore nei Secrets di Streamlit.") from None
 
 
@@ -200,12 +261,26 @@ def rotate_code(players, player_id):
         _append(sh, [event])
 
 
+def _is_shared_or_local_ip(addr: str) -> bool:
+    """Riconosce IP loopback o di proxy interni condivisi (es. Streamlit Community Cloud)."""
+    a = str(addr).strip().lower()
+    if not a or a in {"localhost", "::1", "0.0.0.0"}:
+        return True
+    if a.startswith(("127.", "10.", "192.168.")):
+        return True
+    if a.startswith("172."):
+        parts = a.split(".")
+        if len(parts) >= 2 and parts[1].isdigit() and 16 <= int(parts[1]) <= 31:
+            return True
+    return False
+
+
 def _client_key():
     try:
         address = st.context.ip_address
     except (AttributeError, RuntimeError):
         address = None
-    if not address:
+    if not address or _is_shared_or_local_ip(address):
         address = st.session_state.setdefault("voting_client", secrets.token_hex(16))
     return hashlib.sha256(str(address).encode()).hexdigest()
 
@@ -226,6 +301,12 @@ def failed_attempt(scope):
     with _runtime()[0]:
         for key in [(scope, _client_key()), (scope, "all")]:
             _runtime()[1].setdefault(key, []).append(time.monotonic())
+
+
+def clear_attempts(scope):
+    with _runtime()[0]:
+        attempts = _runtime()[1]
+        attempts.pop((scope, _client_key()), None)
 
 
 def authenticate(code, players):
