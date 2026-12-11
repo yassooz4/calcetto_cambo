@@ -21,7 +21,6 @@ import rating_ui
 import storage
 import ui_components
 import voting
-from voting_ui import render_votes, render_passwords
 
 # ==============================================================================
 # 1. CONFIGURAZIONE PAGINA & INIEZIONE DESIGN SYSTEM GLOBALE
@@ -155,7 +154,7 @@ def view_dashboard(df_giocatori: pd.DataFrame, df_partite: pd.DataFrame, df_voti
     # TAB 1: CLASSIFICA GENERALE
     with tab_classifica:
         st.markdown("### 🥇 Classifica Rendimento")
-        df_rank = logic.calculate_leaderboard(df_giocatori, df_partite, elo_ratings, df_voti=df_voti)
+        df_rank = logic.calculate_leaderboard(df_giocatori, df_partite, elo_ratings)
         
         if df_rank.empty:
             st.info("Nessun dato disponibile. Inizia registrando la prima partita!")
@@ -165,7 +164,7 @@ def view_dashboard(df_giocatori: pd.DataFrame, df_partite: pd.DataFrame, df_voti
             df_display["Cerchia"] = df_display["Giocatore"].apply(lambda x: "⭐ Cerchia" if x in gruppo_set else "—")
             df_display["% Vittoria"] = df_display["% Vittoria"].apply(lambda x: f"{x:.1f}%")
             
-            cols = ["Pos.", "Giocatore", "Cerchia", "Punti", "PG", "V", "P", "S", "% Vittoria", "ELO", "Titoli MVP", "Titoli Peggiore"]
+            cols = ["Pos.", "Giocatore", "Cerchia", "Punti", "PG", "V", "P", "S", "% Vittoria", "ELO", "Ultimi 5"]
             st.dataframe(
                 df_display[cols],
                 use_container_width=True,
@@ -181,8 +180,7 @@ def view_dashboard(df_giocatori: pd.DataFrame, df_partite: pd.DataFrame, df_voti
                     "S": st.column_config.NumberColumn("S", help="Sconfitte"),
                     "% Vittoria": st.column_config.TextColumn("% Vittoria", help="(Vittorie / PG) * 100"),
                     "ELO": st.column_config.NumberColumn("Rating ELO ⚡", help="Punteggio ELO dinamico (Inizio 1500)"),
-                    "Titoli MVP": st.column_config.NumberColumn("👑 MVP", help="Titoli MVP conquistati"),
-                    "Titoli Peggiore": st.column_config.NumberColumn("🧊 Peggiore", help="Menzioni peggiore in campo"),
+                    "Ultimi 5": st.column_config.TextColumn("Ultimi 5 🔥", width="medium", help="Esiti delle ultime 5 partite (dalla meno recente alla più recente)"),
                 }
             )
 
@@ -319,17 +317,17 @@ def view_dashboard(df_giocatori: pd.DataFrame, df_partite: pd.DataFrame, df_voti
     # TAB 6: SCHEDA GIOCATORE — OVR, CONFRONTO E ANDAMENTO
     with tab_spotlight:
         st.markdown("### 🎴 Scheda Giocatore · Rating Cambo")
-        st.caption("Gol, risultati e MVP · Stima prudente con pochi dati · Forma delle ultime cinque partite")
+        st.caption("Gol e risultati · Stima prudente con pochi dati · Forma delle ultime cinque partite")
         lista_giocatori = sorted(df_giocatori["nome_completo"].dropna().unique().tolist()) if not df_giocatori.empty else []
         if not lista_giocatori:
             st.info("Nessun giocatore registrato.")
         else:
             selected_player = st.selectbox("Seleziona un giocatore:", options=lista_giocatori, key="spotlight_player_sel")
-            context = ratings.build_context(df_giocatori, df_partite, df_voti)
-            stats = ratings.calculate_player_stats(selected_player, df_giocatori, df_partite, df_voti,
-                                                    elo_ratings, rating_context=context)
-            comparison = ratings.calculate_comparison(selected_player, df_giocatori, df_partite, df_voti,
-                                                        elo_ratings, rating_context=context)
+            context = ratings.build_context(df_giocatori, df_partite)
+            stats = ratings.calculate_player_stats(selected_player, df_giocatori, df_partite,
+                                                    elo_ratings=elo_ratings, rating_context=context)
+            comparison = ratings.calculate_comparison(selected_player, df_giocatori, df_partite,
+                                                        elo_ratings=elo_ratings, rating_context=context)
             rating_ui.render_player_sheet(selected_player, stats, comparison, is_cerchia=selected_player in gruppo_set)
 
 
@@ -443,7 +441,7 @@ def view_gruppo_ristretto(
     with tab_cl_g:
         st.markdown("### 🥇 Classifica Rendimento (Cerchia Ristretta)")
         st.caption("Classifica calcolata esclusivamente sui membri del gruppo ristretto.")
-        df_rank_g = logic.calculate_leaderboard(df_giocatori, df_partite_calc, elo_ratings_c, giocatori_filtrati=gruppo_names, df_voti=df_voti)
+        df_rank_g = logic.calculate_leaderboard(df_giocatori, df_partite_calc, elo_ratings_c, giocatori_filtrati=gruppo_names)
 
         if df_rank_g.empty:
             st.info("Nessuna statistica disponibile per i criteri selezionati.")
@@ -452,7 +450,7 @@ def view_gruppo_ristretto(
             df_disp_g["Pos."] = range(1, len(df_disp_g) + 1)
             df_disp_g["% Vittoria"] = df_disp_g["% Vittoria"].apply(lambda x: f"{x:.1f}%")
             
-            cols = ["Pos.", "Giocatore", "Punti", "PG", "V", "P", "S", "% Vittoria", "ELO", "Titoli MVP", "Titoli Peggiore"]
+            cols = ["Pos.", "Giocatore", "Punti", "PG", "V", "P", "S", "% Vittoria", "ELO", "Ultimi 5"]
             st.dataframe(
                 df_disp_g[cols],
                 use_container_width=True,
@@ -467,8 +465,7 @@ def view_gruppo_ristretto(
                     "S": st.column_config.NumberColumn("S", help="Sconfitte"),
                     "% Vittoria": st.column_config.TextColumn("% Vittoria", help="(Vittorie / PG) * 100"),
                     "ELO": st.column_config.NumberColumn("Rating ELO ⚡", help="Rating ELO dinamico"),
-                    "Titoli MVP": st.column_config.NumberColumn("👑 MVP", help="Titoli MVP conquistati"),
-                    "Titoli Peggiore": st.column_config.NumberColumn("🧊 Peggiore", help="Menzioni peggiore in campo"),
+                    "Ultimi 5": st.column_config.TextColumn("Ultimi 5 🔥", width="medium", help="Esiti delle ultime 5 partite (dalla meno recente alla più recente)"),
                 }
             )
 
@@ -602,14 +599,14 @@ def view_gruppo_ristretto(
     # TAB 6: SCHEDA MEMBRO — FILTRO LOCALE, FORZA PREPARTITA DELL'ARCHIVIO COMPLETO
     with tab_spot_g:
         st.markdown("### 🎴 Scheda Membro Cerchia · Rating Cambo")
-        st.caption("Gol, risultati e MVP · Stima prudente con pochi dati · Forma delle ultime cinque partite")
+        st.caption("Gol e risultati · Stima prudente con pochi dati · Forma delle ultime cinque partite")
         selected_member = st.selectbox("Seleziona un membro del gruppo:", options=gruppo_names, key="spotlight_member_sel")
         if selected_member:
-            context = ratings.build_context(df_giocatori, df_partite, df_voti)
-            stats = ratings.calculate_player_stats(selected_member, df_giocatori, df_partite_calc, df_voti,
-                                                    elo_ratings_c, giocatori_filtrati=gruppo_names, rating_context=context)
-            comparison = ratings.calculate_comparison(selected_member, df_giocatori, df_partite_calc, df_voti,
-                                                        elo_ratings_c, giocatori_filtrati=gruppo_names, rating_context=context)
+            context = ratings.build_context(df_giocatori, df_partite)
+            stats = ratings.calculate_player_stats(selected_member, df_giocatori, df_partite_calc,
+                                                    elo_ratings=elo_ratings_c, giocatori_filtrati=gruppo_names, rating_context=context)
+            comparison = ratings.calculate_comparison(selected_member, df_giocatori, df_partite_calc,
+                                                        elo_ratings=elo_ratings_c, giocatori_filtrati=gruppo_names, rating_context=context)
             rating_ui.render_player_sheet(selected_member, stats, comparison, is_cerchia=True)
 
 
@@ -736,10 +733,266 @@ def view_generatore_squadre(
 
 
 # ==============================================================================
-# 5. VISTA C: PAGELLE POST-PARTITA, REGISTRO VOTI & ELEZIONE MVP
+# 5. VISTA C: STATI DI FORMA, MOMENTUM & STRISCE ATTIVE
 # ==============================================================================
-def view_pagelle(df_giocatori, df_partite, df_voti, is_admin):
-    render_votes(df_giocatori, df_partite, is_admin)
+def view_stati_di_forma(
+    df_giocatori: pd.DataFrame,
+    df_partite: pd.DataFrame,
+    storage_source: str,
+):
+    st.markdown("<div class='main-title'>🔥 Stati di Forma & Momentum</div>", unsafe_allow_html=True)
+    st.markdown(
+        f"<div class='sub-title'>Chi è On Fire e chi è Sotto Tono • Indice Forma 0–100, Frecce Momentum e Trend ELO • Sorgente: <b>{storage_source}</b></div>",
+        unsafe_allow_html=True,
+    )
+
+    if df_partite is None or df_partite.empty:
+        st.info("Nessuna partita registrata finora. Registra la prima sfida per sbloccare gli Stati di Forma!")
+        return
+
+    gruppo_names = (
+        sorted(df_giocatori[df_giocatori["in_gruppo_ristretto"] == True]["nome_completo"].dropna().tolist())
+        if (not df_giocatori.empty and "in_gruppo_ristretto" in df_giocatori.columns)
+        else []
+    )
+
+    # Barra Filtri Rapidi: Finestra (3, 5, 10, 15, 20, 25, Tutti) + Ambito Giocatori
+    f_col1, f_col2 = st.columns([2.2, 1.3])
+    with f_col1:
+        selected_window = st.radio(
+            "🔎 **Finestra Partite Analizzate:**",
+            options=logic.FORM_WINDOW_OPTIONS,
+            index=logic.FORM_WINDOW_OPTIONS.index(logic.DEFAULT_FORM_WINDOW),
+            format_func=lambda w: "Tutti" if w is None else f"Ultime {w}",
+            horizontal=True,
+            key="form_window_filter_radio",
+        )
+    with f_col2:
+        scope_choice = st.radio(
+            "👥 **Ambito Giocatori:**",
+            options=["🌐 Tutti i giocatori", "⭐ Solo Cerchia Ristretta"],
+            index=0,
+            horizontal=True,
+            key="form_scope_filter_radio",
+        )
+
+    only_cerchia = "Solo Cerchia" in scope_choice
+    if only_cerchia and not gruppo_names:
+        st.warning("⚠️ Nessun membro assegnato alla Cerchia Ristretta. Seleziona 'Tutti i giocatori' o configura i membri.")
+        return
+
+    filter_players = gruppo_names if only_cerchia else None
+    analysis = logic.calculate_form_analysis(
+        df_giocatori,
+        df_partite,
+        window=selected_window,
+        giocatori_filtrati=filter_players,
+        min_games_podium=2,
+    )
+
+    df_form = analysis["table"]
+    if df_form.empty:
+        st.info("Nessuna presenza registrata per i giocatori selezionati.")
+        return
+
+    window_label = "tutte le partite disputate" if selected_window is None else f"le ultime {selected_window} partite disputate"
+    min_g = analysis["effective_min_games"]
+    podium_subtitle = f"Calcolato su {window_label} (min. {min_g} {'gara' if min_g == 1 else 'gare'} per il podio)"
+
+    top_hot = analysis["top_on_fire"]
+    top_cold = analysis["top_cold"]
+    awards = analysis["awards"]
+
+    # Riga KPI Sintetici
+    k1, k2, k3, k4 = st.columns(4)
+    if top_hot:
+        k1.metric("🔥 Più in Forma", top_hot[0]["Giocatore"], delta=f"Indice {top_hot[0]['Indice Forma']:.1f}")
+    else:
+        k1.metric("🔥 Più in Forma", "—")
+
+    if top_cold:
+        k2.metric(
+            "🧊 Più Sotto Tono",
+            top_cold[0]["Giocatore"],
+            delta=f"Indice {top_cold[0]['Indice Forma']:.1f}",
+            delta_color="off",
+        )
+    else:
+        k2.metric("🧊 Più Sotto Tono", "—")
+
+    best_elo = awards.get("best_elo_gain")
+    if best_elo:
+        k3.metric("🚀 Miglior Δ ELO", best_elo["Giocatore"], delta=f"{best_elo['Delta ELO']:+.1f} pt")
+    else:
+        k3.metric("🚀 Miglior Δ ELO", "—")
+
+    best_win = awards.get("best_win_streak")
+    if best_win:
+        k4.metric("⚡ Striscia Vincente", best_win["Giocatore"], delta=f"{best_win['Serie Vittorie']} vittorie di fila")
+    else:
+        k4.metric("⚡ Striscia Vincente", "Nessuna aperta")
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # Doppio Podio Hero Cards: On Fire vs Sotto Tono
+    col_podium_hot, col_podium_cold = st.columns(2)
+    with col_podium_hot:
+        ui_components.render_form_podium_column(
+            title="🔥 TOP 3 PIÙ IN FORMA (ON FIRE)",
+            subtitle=podium_subtitle,
+            players_data=top_hot,
+            theme="hot",
+        )
+    with col_podium_cold:
+        ui_components.render_form_podium_column(
+            title="🧊 TOP 3 MENO IN FORMA (SOTTO TONO)",
+            subtitle=podium_subtitle,
+            players_data=top_cold,
+            theme="cold",
+        )
+
+    st.markdown("---")
+
+    tab_tabellone, tab_strisce_attive, tab_trend_elo = st.tabs([
+        "📊 Tabellone Forma Completo",
+        "⚡ Strisce Aperte & Primati",
+        "📈 Confronto Trend ELO",
+    ])
+
+    # TAB 1: TABELLONE FORMA COMPLETO
+    with tab_tabellone:
+        st.markdown("### 📊 Classifica Completa Stato di Forma")
+        st.caption(f"Ordinata per **Indice di Forma (0–100)** su {window_label}. Gli esiti sono letti da sinistra (meno recente) a destra (più recente).")
+
+        df_disp = df_form.copy()
+        df_disp["Pos."] = range(1, len(df_disp) + 1)
+        df_disp["% Vitt. Periodo"] = df_disp["% Vitt. Periodo"].apply(lambda v: f"{v:.1f}%")
+        df_disp["% Vitt. Storica"] = df_disp["% Vitt. Storica"].apply(lambda v: f"{v:.1f}%")
+
+        display_cols = [
+            "Pos.", "Giocatore", "Stato", "Indice Forma", "Ultime Gare",
+            "PG Periodo", "V", "P", "S", "Punti Periodo",
+            "% Vitt. Periodo", "% Vitt. Storica", "Delta ELO", "Diff. Reti", "Gol Periodo",
+        ]
+        st.dataframe(
+            df_disp[display_cols],
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Pos.": st.column_config.NumberColumn("Pos.", width="small"),
+                "Giocatore": st.column_config.TextColumn("Giocatore", width="medium"),
+                "Stato": st.column_config.TextColumn("Momentum", width="medium", help="Stato attuale confrontato con media punti e strisce aperte"),
+                "Indice Forma": st.column_config.NumberColumn("Indice Forma 🔥", format="%.1f", help="Scala 0–100: 55% punti pesati per recenza, 30% Δ ELO, 15% diff. reti e gol"),
+                "Ultime Gare": st.column_config.TextColumn("Sequenza Esiti", width="medium", help="Dalla meno recente (sinistra) alla più recente (destra)"),
+                "PG Periodo": st.column_config.NumberColumn("PG", help="Partite disputate nella finestra selezionata"),
+                "V": st.column_config.NumberColumn("V"),
+                "P": st.column_config.NumberColumn("P"),
+                "S": st.column_config.NumberColumn("S"),
+                "Punti Periodo": st.column_config.NumberColumn("Punti", help="3 per V, 1 per P, 0 per S nella finestra"),
+                "% Vitt. Periodo": st.column_config.TextColumn("% Vitt. Finestra"),
+                "% Vitt. Storica": st.column_config.TextColumn("% Vitt. Totale", help="Percentuale vittorie complessiva in carriera"),
+                "Delta ELO": st.column_config.NumberColumn("Δ ELO ⚡", format="%+.1f", help="Guadagno o perdita ELO nella finestra selezionata"),
+                "Diff. Reti": st.column_config.NumberColumn("DR Squadra", format="%+d", help="Differenza reti accumulata dalla propria squadra nel periodo"),
+                "Gol Periodo": st.column_config.NumberColumn("⚽ Gol", help="Gol individuali segnati nelle gare con marcatori registrati"),
+            },
+        )
+
+        with st.expander("ℹ️ Come funziona l'Indice di Forma (0–100) e il Momentum"):
+            st.write(
+                "- **55% Punti Pesati per Recenza:** Vittoria = 3 pt, Pareggio = 1 pt, Sconfitta = 0 pt, con peso crescente sulle partite più vicine ad oggi.\n"
+                "- **30% Momentum Δ ELO Medio:** Premia chi batte squadre più quotate o vince con ampio scarto, penalizzando le sconfitte inattese.\n"
+                "- **15% Differenza Reti & Impatto Gol:** Tiene conto dello scarto reti medio della squadra e dei gol segnati (senza penalizzare le gare registrate con solo risultato).\n"
+                "- **Stati Momentum (`🔥 On Fire`, `↗️ In Crescita`, `➡️ Stabile`, `↘️ In Calo`, `🧊 In Crisi`):** Combinano l'Indice di Forma con le strisce aperte e lo scostamento rispetto alla propria media punti storica."
+            )
+
+    # TAB 2: STRISCE APERTE & PRIMATI DEL MOMENTO
+    with tab_strisce_attive:
+        st.markdown("### ⚡ Strisce Attive & Primati nella Finestra")
+        st.caption("Le strisce aperte riflettono la serie consecutiva attualmente in corso fino all'ultima partita giocata.")
+
+        aw_col1, aw_col2 = st.columns(2)
+        with aw_col1:
+            if awards.get("best_win_streak"):
+                r = awards["best_win_streak"]
+                ui_components.render_form_award_card(
+                    "🔥", "Striscia Vittorie Aperta", r["Giocatore"],
+                    f"{r['Serie Vittorie']} vittorie consecutive",
+                    f"Indice Forma {r['Indice Forma']:.1f} · ELO attuale {r['ELO Attuale']:.1f}",
+                    accent_color="#00E676",
+                )
+            if awards.get("best_unbeaten_streak"):
+                r = awards["best_unbeaten_streak"]
+                ui_components.render_form_award_card(
+                    "🛡️", "Serie d'Imbattibilità Aperta", r["Giocatore"],
+                    f"{r['Imbattibilita']} gare senza sconfitte",
+                    f"Vittorie o pareggi consecutivi attualmente aperti",
+                    accent_color="#00E5FF",
+                )
+            if awards.get("best_elo_gain"):
+                r = awards["best_elo_gain"]
+                ui_components.render_form_award_card(
+                    "🚀", "Maggior Balzo ELO nel Periodo", r["Giocatore"],
+                    f"{r['Delta ELO']:+.1f} pt ELO",
+                    f"Su {r['PG Periodo']} gare nella finestra · ELO attuale {r['ELO Attuale']:.1f}",
+                    accent_color="#FFD700",
+                )
+            if awards.get("hot_scorer"):
+                r = awards["hot_scorer"]
+                ui_components.render_form_award_card(
+                    "⚽", "Bomber del Momento", r["Giocatore"],
+                    f"{r['Gol Periodo']} gol nel periodo",
+                    f"Realizzati in {r['Gare Gol Note']} gare con marcatori registrati",
+                    accent_color="#C084FC",
+                )
+
+        with aw_col2:
+            if awards.get("worst_loss_streak"):
+                r = awards["worst_loss_streak"]
+                ui_components.render_form_award_card(
+                    "📉", "Striscia Sconfitte Aperta", r["Giocatore"],
+                    f"{r['Serie Sconfitte']} sconfitte consecutive",
+                    f"Indice Forma {r['Indice Forma']:.1f} · Δ ELO periodo {r['Delta ELO']:+.1f}",
+                    accent_color="#FF3D71",
+                )
+            if awards.get("worst_winless_streak"):
+                r = awards["worst_winless_streak"]
+                ui_components.render_form_award_card(
+                    "🧊", "Digiuno di Vittorie Aperto", r["Giocatore"],
+                    f"{r['Digiuno Vittorie']} gare senza vittoria",
+                    f"Pareggi o sconfitte consecutive in corso",
+                    accent_color="#FB923C",
+                )
+            if awards.get("worst_elo_drop"):
+                r = awards["worst_elo_drop"]
+                ui_components.render_form_award_card(
+                    "🔻", "Maggior Calo ELO nel Periodo", r["Giocatore"],
+                    f"{r['Delta ELO']:+.1f} pt ELO",
+                    f"Su {r['PG Periodo']} gare nella finestra · ELO attuale {r['ELO Attuale']:.1f}",
+                    accent_color="#F43F5E",
+                )
+
+    # TAB 3: GRAFICO CONFRONTO TREND ELO
+    with tab_trend_elo:
+        st.markdown("### 📈 Evoluzione & Confronto Trend ELO")
+        st.caption(f"Confronta la traiettoria ELO partita per partita su {window_label} (il punto 'Base' indica l'ELO subito prima della finestra).")
+
+        all_active_names = df_form["Giocatore"].tolist()
+        default_chart_names = []
+        for candidate in [r["Giocatore"] for r in top_hot[:2]] + [r["Giocatore"] for r in top_cold[:2]]:
+            if candidate in all_active_names and candidate not in default_chart_names:
+                default_chart_names.append(candidate)
+        if not default_chart_names:
+            default_chart_names = all_active_names[: min(4, len(all_active_names))]
+
+        _clamp_multiselect_state("form_elo_chart_players", all_active_names, 8)
+        chosen_players = st.multiselect(
+            "Seleziona fino a 8 giocatori da confrontare:",
+            options=all_active_names,
+            default=default_chart_names,
+            max_selections=8,
+            key="form_elo_chart_players",
+        )
+        ui_components.render_elo_momentum_chart(analysis["elo_history"], chosen_players)
 
 
 # ==============================================================================
@@ -1051,7 +1304,7 @@ def view_match_history(
     df_voti: Optional[pd.DataFrame] = None
 ):
     st.markdown("<div class='main-title'>📜 Storico Partite</div>", unsafe_allow_html=True)
-    st.markdown("<div class='sub-title'>Archivio in stile Champions League di tutte le sfide disputate con marcatori, formazioni e MVP</div>", unsafe_allow_html=True)
+    st.markdown("<div class='sub-title'>Archivio in stile Champions League di tutte le sfide disputate con risultato, formato, formazioni e marcatori</div>", unsafe_allow_html=True)
 
     if df_partite.empty:
         st.info("Nessuna partita presente nello storico.")
@@ -1243,20 +1496,8 @@ def view_match_history(
     # Ordinamento cronologico inverso e rendering Champions League Match Cards
     df_sorted = df_partite.sort_values(by=["data", "id_partita"], ascending=[False, False]).reset_index(drop=True)
 
-    for idx, match in df_sorted.iterrows():
-        id_p = match.get("id_partita", idx + 1)
-        
-        # Recupero MVP per il match
-        mvp_name = None
-        mvp_avg = None
-        if df_voti is not None and not df_voti.empty:
-            match_ratings = logic.calculate_match_ratings(df_voti, id_p)
-            if match_ratings.get("has_votes") and match_ratings.get("mvp"):
-                mvp_name = match_ratings["mvp"].get("giocatore")
-                mvp_avg = match_ratings["mvp"].get("media")
-
-        # Rendering Champions League Match Card
-        ui_components.render_champions_scoreboard(match, mvp_name=mvp_name, mvp_avg=mvp_avg)
+    for _, match in df_sorted.iterrows():
+        ui_components.render_champions_scoreboard(match)
 
 
 # ==============================================================================
@@ -1285,13 +1526,6 @@ def main():
     # Caricamento Dati
     df_giocatori, df_partite, df_convocazioni, df_voti, storage_source, storage_error = storage.load_data()
 
-    # Only final summaries reach public statistics and match cards.
-    try:
-        df_voti = voting.public_results_frame(df_partite, df_voti)
-    except voting.VotingError as error:
-        st.warning(str(error))
-        df_voti = pd.DataFrame(columns=voting.PUBLIC_COLUMNS)
-
     # Sidebar
     with st.sidebar:
         st.markdown("### ⚽ Calcetto Manager")
@@ -1317,15 +1551,12 @@ def main():
         opzioni_menu = [
             "🏆 Tabellone & Classifiche",
             "🏆 Classifica Amici (Gruppo Ristretto)",
+            "🔥 Stati di Forma",
             "⚖️ Generatore Automatico Squadre Equilibrate",
-            "👑 MVP & Peggiore",
             "➕ Aggiungi Nuova Partita",
             "👤 Anagrafica Giocatori",
             "📜 Storico Partite"
         ]
-
-        if is_admin:
-            opzioni_menu.append("🔐 Password Giocatori")
 
         target_nav = st.session_state.pop("nav_target", None)
         default_index = opzioni_menu.index(target_nav) if target_nav in opzioni_menu else 0
@@ -1374,14 +1605,12 @@ def main():
         view_dashboard(df_giocatori, df_partite, df_voti, storage_source)
     elif scelta_menu == "🏆 Classifica Amici (Gruppo Ristretto)":
         view_gruppo_ristretto(df_giocatori, df_partite, df_voti, storage_source, is_admin)
+    elif scelta_menu == "🔥 Stati di Forma":
+        view_stati_di_forma(df_giocatori, df_partite, storage_source)
     elif scelta_menu == "⚖️ Generatore Automatico Squadre Equilibrate":
         view_generatore_squadre(df_giocatori, df_partite, is_admin, df_voti=df_voti)
-    elif scelta_menu == "👑 MVP & Peggiore":
-        view_pagelle(df_giocatori, df_partite, df_voti, is_admin)
     elif scelta_menu == "➕ Aggiungi Nuova Partita":
         view_add_match(df_giocatori, df_partite, is_admin)
-    elif scelta_menu == "🔐 Password Giocatori" and is_admin:
-        render_passwords(df_giocatori)
     elif scelta_menu == "👤 Anagrafica Giocatori":
         view_anagrafica(df_giocatori, df_partite, is_admin)
     elif scelta_menu == "📜 Storico Partite":

@@ -18,11 +18,8 @@ def render_card(player_name, stats, is_cerchia=False):
     delta = stats.get("ovr_delta")
     delta_text = "Prima partita" if pg and delta is None else "" if delta is None else f"{delta:+d} dall'ultima partita"
     accent = "#F5D365" if is_cerchia else "#65E7EF"
-    sample = stats.get("mvp_partite", 0)
-    mvp_detail = f"{stats.get('titoli_mvp', 0)} MVP su {sample} partite votate" if sample else "Nessuna votazione conclusa"
     rows = [("GOL", "Gol", f"{_number(stats.get('media_gol', 0), 2)} gol / partita", "#FF83AC"),
-            ("RIS", "Risultati", f"{_number(stats.get('win_rate', 0), 1)}% vittorie", "#64E6A3"),
-            ("MVP", "MVP", mvp_detail, "#F5D365")]
+            ("RIS", "Risultati", f"{_number(stats.get('win_rate', 0), 1)}% vittorie", "#64E6A3")]
     row_html = "".join(f"<div class='cambo-stat'><div><b>{label}</b><small>{escape(detail) if pg else 'Nessuna partita giocata'}</small></div><strong style='color:{color}'>{_number(attrs.get(key))}</strong></div>" for key, label, detail, color in rows)
     render_html(f"""
     <style>
@@ -57,8 +54,8 @@ def render_card(player_name, stats, is_cerchia=False):
 
 def render_breakdown(stats):
     with st.expander("Come si calcola l'OVR"):
-        st.write("**45% gol · 45% risultati · 10% MVP.** L'OVR combina l'80% del rendimento complessivo con il 20% delle ultime cinque partite giocate.")
-        st.caption("La forma recente usa gli stessi tre parametri. Gli indici sono sulla scala 50–99; soltanto l'OVR finale viene arrotondato.")
+        st.write("**50% gol · 50% risultati.** L'OVR combina l'80% del rendimento complessivo con il 20% delle ultime cinque partite giocate.")
+        st.caption("La forma recente usa gli stessi due parametri. Gli indici sono sulla scala 50–99; soltanto l'OVR finale viene arrotondato.")
         if not stats.get("pg"):
             st.info("Nessuna partita giocata: nessun punteggio viene inventato.")
             return
@@ -69,12 +66,11 @@ def render_breakdown(stats):
         st.write(f"**Pochi dati:** gol e risultati sono attenuati con {_number(config['prior_matches'])} partite equivalenti alla media del campione iniziale. Le medie iniziali sono {_number(config['goal_prior'], 2)} gol per partita e {_number(100 * config['result_prior'], 1)}% dei punti possibili. Le presenze non danno punti extra.")
         st.write(f"**Gol reali:** {_number(overall['goals_per_match'], 2)} per partita. **Media stimata prudente:** {_number(overall['estimated_goals'], 2)}. Indice gol: 50 + 49 × media stimata / riferimento, limitato a 99.")
         st.write(f"**Risultati:** {stats['punti']} punti su {3 * stats['pg']} possibili (vittoria 3, pareggio 1, sconfitta 0). I punti di ogni gara sono moltiplicati per 1,5 meno la probabilità ELO stimata prima della partita; una vittoria da sfavoriti pesa di più. Punti corretti totali: {_number(overall['adjusted_points'], 2)}.")
-        st.write(f"**MVP:** {overall['mvp_titles']} MVP su {overall['mvp_matches']} partite votate. Il bonus usa titoli / (partite votate + {_number(config['mvp_prior_matches'])}), così un solo titolo non porta l'indice a 99. Le votazioni aperte non contano; i titoli ex aequo e quelli storici pubblicati sono inclusi.")
         st.write(f"**Complessivo:** {_number(overall['ovr'], 2)} · **Recente:** {_number(recent['ovr'], 2)} su {recent['games']} partite. OVR = 80% × complessivo + 20% × recente = **{stats['ovr']}**.")
         last = stats.get("last_match")
         if last:
             st.caption(f"Ultima gara: probabilità ELO prepartita {_number(100 * last['expected'], 1)}%, moltiplicatore risultati {_number(last['difficulty_factor'], 2)}. La forza prepartita usa l'archivio completo anche quando filtri la cerchia.")
-        st.caption("La quantità di partite descrive i dati disponibili, senza certificare l'affidabilità. L'OVR misura il rendimento registrato: difesa e contributo dei portieri non sono misurati direttamente. Assenze, titoli di peggiore e assist non entrano nel calcolo.")
+        st.caption("La quantità di partite descrive i dati disponibili, senza certificare l'affidabilità. L'OVR misura il rendimento registrato: difesa e contributo dei portieri non sono misurati direttamente. Assenze e assist non entrano nel calcolo.")
 
 
 def render_comparison(player_name, comparison):
@@ -86,13 +82,13 @@ def render_comparison(player_name, comparison):
     fig = go.Figure()
     fig.add_trace(go.Bar(y=categories, x=[value - 50 for value in values], base=50,
                         orientation="h", name=str(player_name), customdata=values,
-                        marker_color=["#FF83AC", "#64E6A3", "#F5D365"],
+                        marker_color=["#FF83AC", "#64E6A3"][:len(categories)],
                         text=values, textposition="outside", cliponaxis=False,
                         hovertemplate="%{y}: %{customdata}<extra>%{fullData.name}</extra>"))
     fig.add_trace(go.Scatter(y=categories, x=comparison["avg_values"], mode="markers",
                             name="Media gruppo", marker=dict(symbol="line-ns", size=25, color="#F8FAFC", line=dict(width=3, color="#F8FAFC")),
                             hovertemplate="Media gruppo · %{y}: %{x:.1f}<extra></extra>"))
-    fig.update_layout(height=260, bargap=.48, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+    fig.update_layout(height=220, bargap=.48, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
                       margin=dict(l=5, r=32, t=5, b=30), font=dict(color="#CBD5E1", family="Inter"),
                       xaxis=dict(range=[49, 104], tickvals=[50, 60, 70, 80, 90, 99], gridcolor="rgba(255,255,255,.07)", title=None),
                       yaxis=dict(autorange="reversed", showgrid=False),
@@ -138,7 +134,7 @@ def render_history(stats):
                       xaxis=dict(tickvals=ticks, ticktext=[f"#{history[i]['match_id']}" for i in ticks], title=None, showgrid=False),
                       yaxis=dict(range=[49, 100], gridcolor="rgba(255,255,255,.07)", title="OVR"), showlegend=False)
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-    st.caption("Storico ricostruito con il modello attuale e gli MVP oggi pubblicati; può cambiare se correggi una partita o riapri una votazione.")
+    st.caption("Storico ricostruito con il modello attuale; può cambiare se correggi una partita.")
 
 
 def render_player_sheet(player_name, stats, comparison, is_cerchia=False):

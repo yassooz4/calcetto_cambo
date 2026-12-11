@@ -1,15 +1,14 @@
 # ⚽ Calcetto Stats & Manager - Web Application
 
-Applicazione web professionale e mobile-first, sviluppata con **Streamlit**, **Pandas** e **Google Sheets**, per la gestione completa di statistiche, bilanciamento squadre ELO e votazioni riservate MVP e peggiore per il calcetto tra amici.
+Applicazione web professionale e mobile-first, sviluppata con **Streamlit**, **Pandas** e **Google Sheets**, per la gestione completa di statistiche, stati di forma & momentum, carte OVR e bilanciamento squadre ELO per il calcetto tra amici.
 
 ---
 
 ## 🌟 Funzionalità Principali
 
 ### 1. 🔒 Accesso e riservatezza
-- **Viewer (`5678`):** consultazione delle statistiche e dei risultati pubblicati. Per votare serve inoltre la password personale del giocatore.
-- **Amministratore:** PIN di 4 cifre configurato nei Secrets di Streamlit (`auth.admin_pin`), verificato esclusivamente sul server. Non usare i precedenti PIN pubblici.
-- **Password giocatori:** 5 cifre, anche con zeri iniziali, 100.000 combinazioni. Codici unici generati nell'app e visibili accanto ai nomi soltanto nella sezione amministrativa Password Giocatori.
+- **Viewer (`5678`):** consultazione immediata di tutte le statistiche, stati di forma, carte OVR e storico partite.
+- **Amministratore:** PIN di 4 cifre configurato nei Secrets di Streamlit (`auth.admin_pin`), verificato esclusivamente sul server. Non usare i precedenti PIN pubblici (`5678`, `8765`).
 - Il tastierino di ingresso non riceve i PIN validi dal server. Le sessioni amministrative precedenti vengono invalidate quando cambia il PIN.
 
 ---
@@ -23,15 +22,15 @@ Applicazione web professionale e mobile-first, sviluppata con **Streamlit**, **P
   - Conteggio rigoroso dei soli gol individuali realizzati (esclusi gli assist).
   - Metriche: Gol Totali, Partite Giocate (PG), Media Gol a Partita.
 - **🎴 OVR delle carte — Rating Cambo (`ratings.py`, `rating_ui.py`):**
-  - `OVR = round(0.80 × rendimento complessivo + 0.20 × rendimento ultime 5 partite giocate)`. Entrambi usano `45% GOL + 45% RIS + 10% MVP`, con precisione completa fino all'arrotondamento finale.
+  - `OVR = round(0.80 × rendimento complessivo + 0.20 × rendimento ultime 5 partite giocate)`. Entrambi usano `50% GOL + 50% RIS`, con precisione completa fino all'arrotondamento finale.
   - La scala è 50–99. La calibrazione pubblica della stagione 2026/27 è congelata in `rating_calibration.json`: 7 partite, 70 presenze, 21 giocatori, 11 con almeno tre presenze. Il 95° percentile delle loro medie gol, arrotondato per eccesso a 0,25, dà **3,25 gol/partita** come riferimento. Le medie iniziali sono 139/70 gol/partita e il 50% dei punti possibili. Sono regole di progetto, non standard scientifici.
   - **Pochi dati:** ogni periodo usa 5 partite equivalenti alla media iniziale per attenuare gol e risultati: `gol_stimati = (gol + 5 × media_iniziale_gol) / (PG + 5)`; `risultati_stimati = (punti_corretti / 3 + 5 × media_iniziale_risultati) / (PG + 5)`. Le presenze non sono un attributo e non danno bonus.
   - **Difficoltà:** il contesto rigioca l'archivio completo e registra la probabilità ELO prima di ciascuna gara. `punti_corretti = punti × (1.5 − probabilità_prepartita)`; vittoria 3, pareggio 1, sconfitta 0. Vittorie da sfavoriti pesano di più. Gli aggiornamenti ELO mantengono algoritmo, scarto reti e arrotondamento esistenti; il generatore continua a bilanciare tramite ELO.
-  - Indici: `GOL = 50 + 49 × clamp(gol_stimati / riferimento, 0, 1)`; `RIS = 50 + 49 × clamp(risultati_stimati, 0, 1)`; `MVP = 50 + 49 × titoli / (partite con MVP pubblicato + 5)`. Un MVP su una votazione dà un indice di circa 58, non 99. Votazioni aperte escluse, nessun risultato significa nessun bonus. Titoli ex aequo e titoli storici pubblicati inclusi.
-  - **Scheda:** tre componenti con medie gol, percentuale vittorie e MVP su partite votate; tre barre di confronto con la media dei giocatori attivi. La forma recente è un indicatore separato, già compreso nell'OVR, e non un quarto asse.
-  - **Andamento:** OVR ricostruito dopo ogni partita, variazione dall'ultima gara e spiegazione dei componenti che la determinano. Si applicano il modello corrente e i risultati MVP oggi pubblicati: correggere partite o riaprire votazioni può cambiare anche il passato. Non sono istantanee salvate all'epoca delle gare.
+  - Indici: `GOL = 50 + 49 × clamp(gol_stimati / riferimento, 0, 1)`; `RIS = 50 + 49 × clamp(risultati_stimati, 0, 1)`.
+  - **Scheda:** due componenti pure (medie gol e percentuale vittorie) e barre di confronto con la media dei giocatori attivi. La forma recente è un indicatore separato, già compreso nell'OVR.
+  - **Andamento:** OVR ricostruito dopo ogni partita, variazione dall'ultima gara e spiegazione dei componenti che la determinano. Si applica il modello corrente: correggere partite può aggiornare lo storico ricostruito.
   - Senza partite: “Non ancora valutato”, nessun numero inventato. Sotto 5 presenze: OVR provvisorio; superare la soglia non certifica affidabilità statistica. Il confronto esclude chi non ha giocato.
-  - Il filtro della cerchia si applica a statistiche, titoli, periodo recente e andamento. La scala stagionale e la forza ELO prepartita restano quelle dell'archivio completo. Non entrano assist, assenze o titoli di peggiore. Difesa e contributo dei portieri non sono direttamente misurati.
+  - Il filtro della cerchia si applica a statistiche, periodo recente e andamento. La scala stagionale e la forza ELO prepartita restano quelle dell'archivio completo. Non entrano assist o assenze. Difesa e contributo dei portieri non sono direttamente misurati.
   - **Nuova calibrazione:** `ratings.calibrate_season(df_partite, stagione, data)` produce un nuovo snapshot pubblico con soli aggregati e ID partita. Salvare intenzionalmente il risultato in `rating_calibration.json` per una nuova stagione; non ricalibrare a ogni nuova gara, filtro o apertura della pagina. Nessun dato privato o credenziale entra nello snapshot.
 - **🔥 Strisce di Vittorie Consecutive:**
   - Tracciamento della striscia vincente attualmente **aperta** e del **record storico personale**.
@@ -49,30 +48,19 @@ Applicazione web professionale e mobile-first, sviluppata con **Streamlit**, **P
 
 ---
 
-### 4. 👑 MVP & Peggiore
-- Ogni partecipante accede con la propria password personale. Il server riconosce automaticamente il votante.
-- Due sole scelte: MVP e peggiore, fra i giocatori della partita, escludendo sé stessi. Le due scelte devono essere diverse.
-- Un voto per persona e partita: nuovi invii aggiornano le scelte precedenti, senza duplicare il conteggio.
-- Solo l'amministratore può consultare il registro dei votanti e le loro scelte, il conteggio provvisorio e chi deve ancora votare.
-- L'amministratore chiude manualmente la votazione e pubblica il risultato. Dopo la chiusura i giocatori non possono modificare i voti.
-- In caso di parità, tutti i primi classificati ricevono il titolo ex aequo. Una riapertura ritira il risultato pubblico finché non viene chiusa nuovamente.
-- Le classifiche e lo storico usano esclusivamente i risultati finali. I titoli delle precedenti pagelle numeriche restano nell'archivio finché non viene avviata una nuova votazione per quella partita.
-- Password e schede personali sono cifrate con Fernet nell'archivio Google Sheets. Le scritture sono append-only e serializzate nel singolo processo Streamlit, senza riscrivere l'intero foglio. Se il cloud non risponde, il voto non passa silenziosamente al CSV locale.
+### 4. 🔥 Stati di Forma & Momentum
+- Filtro finestra temporale dinamico: **Ultime 3, 5 (default), 10, 15, 20, 25 partite** oppure **Tutti** (intero storico), combinabile col filtro **Tutti i giocatori / Solo Cerchia Ristretta**.
+- **Doppio Podio Hero Cards:** *Top 3 Più in Forma (On Fire)* vs *Top 3 Meno in Forma (Sotto Tono)*.
+- **Indice di Forma (`0–100`):** 55% punti pesati per recenza, 30% variazione media ELO nel periodo, 15% differenza reti di squadra e impatto gol.
+- **Stati Momentum (`🔥 On Fire`, `↗️ In Crescita`, `➡️ Stabile`, `↘️ In Calo`, `🧊 In Crisi`), Strisce Attive** (vittorie, imbattibilità, digiuno vittorie, sconfitte, balzo/crollo ELO, bomber del periodo) e **Grafico Plotly** di confronto evoluzione ELO.
 
-### Configurazione prima della pubblicazione
-Aggiungere ai **Secrets di Streamlit Cloud**, senza rimuovere le impostazioni Google esistenti:
+### Configurazione Secrets su Streamlit Cloud
+Aggiungere ai **Secrets di Streamlit Cloud**, insieme alle impostazioni Google Sheets:
 
 ```toml
 [auth]
 admin_pin = "NUOVO_PIN_DI_4_CIFRE"
-voting_key = "CHIAVE_FERNET_GENERATA_PRIVATAMENTE"
 ```
-
-La chiave può essere generata localmente con `Fernet.generate_key()` dalla libreria cryptography. Conservare una copia privata: cambiarla senza migrare l'archivio rende illeggibili password e voti esistenti. Non inserire credenziali reali in GitHub.
-
-Il foglio `votazioni_private` viene creato automaticamente al primo accesso amministrativo a Password Giocatori; contiene una sola colonna `payload` con eventi cifrati. I dati CSV storici restano invariati. In sviluppo senza Google Sheets, l'archivio cifrato è `data/votazioni_private.jsonl`, escluso da Git.
-
-Prima di unire la modifica a main, impostare entrambi i segreti; altrimenti l'accesso amministratore e le nuove votazioni rimangono disabilitati.
 
 ---
 
@@ -145,7 +133,7 @@ streamlit run app.py
 ## Verifiche
 
 ```bash
-python -m unittest -q test_login_and_storage.py test_team_sizes.py test_voting.py test_voting_ui.py test_ovr.py test_ovr_ui.py test_result_only.py
+python -m unittest -q test_form_status.py test_login_and_storage.py test_team_sizes.py test_ovr.py test_ovr_ui.py test_result_only.py
 ```
 
 I test usano giocatori fittizi e archivi isolati; non accedono ai dati di produzione.

@@ -1764,6 +1764,199 @@ def render_luxury_pin_error(message: str = "Passcode non valido") -> None:
     render_html(error_html)
 
 
+# ==============================================================================
+# 7. COMPONENTI GRAFICI SEZIONE "STATI DI FORMA & MOMENTUM"
+# ==============================================================================
+def _render_outcome_pills_html(outcomes: List[str]) -> str:
+    colors = {
+        "V": ("linear-gradient(135deg, #00E676 0%, #00B0FF 100%)", "#061A14"),
+        "P": ("linear-gradient(135deg, #FFD700 0%, #FF9100 100%)", "#1A1300"),
+        "S": ("linear-gradient(135deg, #FF3D71 0%, #D50000 100%)", "#FFFFFF"),
+    }
+    sliced = outcomes[-8:]
+    prefix = "<span style='color:#94A3B8;font-size:0.75rem;margin-right:4px;'>…</span>" if len(outcomes) > 8 else ""
+    pills = []
+    for res in sliced:
+        bg, fg = colors.get(res, ("rgba(255,255,255,0.15)", "#FFFFFF"))
+        pills.append(
+            f"<span style='display:inline-flex;align-items:center;justify-content:center;"
+            f"width:23px;height:23px;border-radius:7px;background:{bg};color:{fg};"
+            f"font-weight:800;font-size:0.74rem;margin-right:4px;'>{escape(str(res))}</span>"
+        )
+    return prefix + "".join(pills)
+
+
+def render_form_podium_column(
+    title: str,
+    subtitle: str,
+    players_data: List[Dict[str, Any]],
+    theme: str = "hot",
+) -> None:
+    """Renderizza la vetrina Top 3 On Fire ('hot') oppure Top 3 Sotto Tono ('cold')."""
+    is_hot = theme == "hot"
+    accent = "#00E676" if is_hot else "#FF3D71"
+    border_rgba = "rgba(0, 230, 118, 0.38)" if is_hot else "rgba(255, 61, 113, 0.38)"
+    bg_grad = (
+        "linear-gradient(145deg, rgba(0, 230, 118, 0.10) 0%, rgba(16, 24, 38, 0.88) 100%)"
+        if is_hot
+        else "linear-gradient(145deg, rgba(255, 61, 113, 0.10) 0%, rgba(16, 24, 38, 0.88) 100%)"
+    )
+    medals = ["🥇", "🥈", "🥉"] if is_hot else ["1°", "2°", "3°"]
+
+    if not players_data:
+        render_html(f"""
+        <div class="glass-card" style="border: 1px solid {border_rgba}; background: {bg_grad};">
+            <h4 style="color: {accent}; margin: 0 0 4px 0;">{escape(title)}</h4>
+            <p style="color: #94A3B8; font-size: 0.84rem; margin: 0;">Nessun giocatore idoneo per il filtro selezionato.</p>
+        </div>
+        """)
+        return
+
+    items_html = ""
+    for idx, p in enumerate(players_data):
+        rank_badge = medals[idx] if idx < len(medals) else f"{idx + 1}°"
+        name_safe = escape(str(p.get("Giocatore", "")))
+        status_safe = escape(str(p.get("Stato", "")))
+        idx_val = p.get("Indice Forma", 0.0)
+        delta_elo = p.get("Delta ELO", 0.0)
+        elo_sign = f"{delta_elo:+.1f}"
+        elo_color = "#00E676" if delta_elo > 0 else ("#FF3D71" if delta_elo < 0 else "#CBD5E1")
+        gd = p.get("Diff. Reti", 0)
+        gd_str = f"{gd:+d}"
+        pills_html = _render_outcome_pills_html(p.get("Esiti Lista", []))
+
+        if is_hot and p.get("Serie Vittorie", 0) >= 2:
+            streak_note = f"🔥 {p['Serie Vittorie']} vittorie consecutive"
+        elif is_hot and p.get("Imbattibilita", 0) >= 2:
+            streak_note = f"🛡️ Imbattuto da {p['Imbattibilita']} gare"
+        elif (not is_hot) and p.get("Serie Sconfitte", 0) >= 2:
+            streak_note = f"📉 {p['Serie Sconfitte']} sconfitte consecutive"
+        elif (not is_hot) and p.get("Digiuno Vittorie", 0) >= 2:
+            streak_note = f"🧊 Senza vittorie da {p['Digiuno Vittorie']} gare"
+        else:
+            streak_note = f"{p.get('PG Periodo', 0)} gare nel periodo ({p.get('% Vitt. Periodo', 0.0):.0f}% vitt.)"
+
+        items_html += f"""
+        <div style="
+            background: rgba(11, 15, 25, 0.65);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            border-radius: 14px;
+            padding: 12px 14px;
+            margin-top: 10px;
+        ">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span style="font-size:1.1rem;font-weight:800;color:{accent};">{rank_badge}</span>
+                    <span style="font-size:1.02rem;font-weight:800;color:#FFFFFF;">{name_safe}</span>
+                    <span style="font-size:0.72rem;padding:2px 8px;border-radius:12px;background:rgba(255,255,255,0.07);color:#CBD5E1;font-weight:700;">{status_safe}</span>
+                </div>
+                <div style="text-align:right;">
+                    <span style="font-family:'Teko',sans-serif;font-size:1.55rem;font-weight:800;color:{accent};line-height:1;">{idx_val:.1f}</span>
+                    <span style="font-size:0.68rem;color:#94A3B8;text-transform:uppercase;display:block;line-height:1;">Indice</span>
+                </div>
+            </div>
+            <div style="margin:8px 0 6px 0;display:flex;align-items:center;flex-wrap:wrap;gap:2px;">
+                {pills_html}
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.78rem;color:#94A3B8;">
+                <span><b>{p.get('V', 0)}V · {p.get('P', 0)}P · {p.get('S', 0)}S</b> ({p.get('Punti Periodo', 0)} pt)</span>
+                <span>Δ ELO: <b style="color:{elo_color};">{elo_sign}</b> · DR: <b>{gd_str}</b></span>
+                <span style="color:#CBD5E1;">{escape(streak_note)}</span>
+            </div>
+        </div>
+        """
+
+    render_html(f"""
+    <div class="glass-card" style="border: 1px solid {border_rgba}; background: {bg_grad}; padding: 16px 18px;">
+        <h4 style="color: {accent}; margin: 0 0 2px 0; font-size: 1.12rem;">{escape(title)}</h4>
+        <div style="color: #94A3B8; font-size: 0.8rem; margin-bottom: 4px;">{escape(subtitle)}</div>
+        {items_html}
+    </div>
+    """)
+
+
+def render_form_award_card(
+    icon: str,
+    title: str,
+    player_name: str,
+    main_stat: str,
+    detail: str,
+    accent_color: str = "#00E5FF",
+) -> None:
+    """Renderizza una card compatta per le strisce attive e i primati di periodo."""
+    render_html(f"""
+    <div class="glass-card" style="border-left: 4px solid {accent_color}; padding: 14px 16px; margin-bottom: 0.9rem;">
+        <div style="font-size: 0.74rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: #94A3B8;">
+            {escape(icon)} {escape(title)}
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:6px;flex-wrap:wrap;">
+            <span style="font-size: 1.08rem; font-weight: 800; color: #FFFFFF;">{escape(str(player_name))}</span>
+            <span style="font-family:'Outfit',sans-serif;font-size: 1.05rem; font-weight: 800; color: {accent_color};">{escape(str(main_stat))}</span>
+        </div>
+        <div style="font-size: 0.77rem; color: #94A3B8; margin-top: 4px;">{escape(str(detail))}</div>
+    </div>
+    """)
+
+
+def render_elo_momentum_chart(
+    elo_history: Dict[str, List[Tuple[str, float]]],
+    selected_players: List[str],
+) -> None:
+    """Renderizza un grafico lineare Plotly con l'evoluzione ELO dei giocatori nella finestra scelta."""
+    palette = ["#00E676", "#00E5FF", "#FFD700", "#FF3D71", "#C084FC", "#FB923C", "#38BDF8", "#F472B6"]
+    fig = go.Figure()
+
+    max_len = 0
+    for idx, player in enumerate(selected_players):
+        series = elo_history.get(player, [])
+        if not series:
+            continue
+        max_len = max(max_len, len(series))
+        xs = list(range(len(series)))
+        ys = [pt[1] for pt in series]
+        labels = [pt[0] for pt in series]
+        color = palette[idx % len(palette)]
+        fig.add_trace(go.Scatter(
+            x=xs,
+            y=ys,
+            mode="lines+markers",
+            name=str(player),
+            line=dict(color=color, width=3),
+            marker=dict(size=7, color=color),
+            customdata=labels,
+            hovertemplate="<b>%{fullData.name}</b><br>%{customdata}<br>ELO: <b>%{y:.1f}</b><extra></extra>",
+        ))
+
+    if max_len == 0:
+        st.info("Seleziona almeno un giocatore con partite disputate per visualizzare il grafico.")
+        return
+
+    tick_vals = list(range(max_len))
+    tick_texts = ["Base" if i == 0 else f"Gara {i}" for i in tick_vals]
+
+    fig.update_layout(
+        height=340,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(11, 15, 25, 0.45)",
+        margin=dict(l=16, r=16, t=16, b=36),
+        font=dict(color="#CBD5E1", family="Inter"),
+        xaxis=dict(
+            tickvals=tick_vals,
+            ticktext=tick_texts,
+            gridcolor="rgba(255,255,255,0.06)",
+            title="Progressione gare nella finestra selezionata",
+        ),
+        yaxis=dict(
+            gridcolor="rgba(255,255,255,0.07)",
+            title="Rating ELO",
+        ),
+        legend=dict(orientation="h", y=1.12, x=0),
+        hovermode="closest",
+    )
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+
+
 
 
 

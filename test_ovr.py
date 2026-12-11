@@ -45,30 +45,22 @@ class OVRTests(unittest.TestCase):
     def test_known_first_match_formula_and_exact_blend(self):
         stats = self.stats(finals=[final()])
         overall = stats["ovr_details"]["overall"]
-        # Independent calculation: 2 goals/game, (1+.5*5)/6 results,
-        # and one MVP out of (1+5) elections; no intermediate rounding.
+        # Independent calculation: 2 goals/game, (1+.5*5)/6 results; 50% GOL + 50% RIS.
         self.assertAlmostEqual(overall["scores"]["GOL"], 74.5)
         self.assertAlmostEqual(overall["scores"]["RIS"], 78.58333333333333)
-        self.assertAlmostEqual(overall["scores"]["MVP"], 58.166666666666664)
-        self.assertAlmostEqual(overall["ovr"], 74.70416666666667)
-        self.assertEqual(stats["ovr"], 75)
+        self.assertNotIn("MVP", overall["scores"])
+        self.assertAlmostEqual(overall["ovr"], 76.54166666666666)
+        self.assertEqual(stats["ovr"], 77)
         self.assertTrue(stats["provisional"])
 
     def test_one_exceptional_game_cannot_produce_99_ovr(self):
-        self.assertLess(self.stats([match(goals=20)], [final()])["ovr"], 90)
+        self.assertLess(self.stats([match(goals=20)], [final()])["ovr"], 92)
 
-    def test_mvp_small_sample_and_open_elections(self):
-        stats = self.stats([match(i) for i in range(1, 11)], [final(1), final(99)])
-        overall = stats["ovr_details"]["overall"]
-        self.assertEqual(overall["mvp_matches"], 1)
-        self.assertAlmostEqual(overall["scores"]["MVP"], 50 + 49 / 6)
-        self.assertEqual(stats["ovr_details"]["recent"]["scores"]["MVP"], 50)
-
-    def test_mvp_rate_uses_only_published_played_matches_and_ties(self):
-        stats = self.stats([match(1), match(2)], [final(1, ["Ada", "Beto"]), final(2, ["Beto"])])
-        self.assertEqual(stats["titoli_mvp"], 1)
-        self.assertEqual(stats["mvp_partite"], 2)
-        self.assertAlmostEqual(stats["ovr_details"]["overall"]["scores"]["MVP"], 57)
+    def test_mvp_data_is_ignored_in_two_pillar_ovr(self):
+        without_awards = self.stats([match(i) for i in range(1, 7)])
+        with_awards = self.stats([match(i) for i in range(1, 7)], [final(1), final(2)])
+        self.assertEqual(without_awards["ovr"], with_awards["ovr"])
+        self.assertEqual(without_awards["attributes"], with_awards["attributes"])
 
     def test_more_observations_strengthen_evidence_without_attendance_bonus(self):
         one = ratings.period_rating([record(goals=0, points=0)], CALIBRATION)
@@ -135,7 +127,6 @@ class OVRTests(unittest.TestCase):
         first = self.stats(finals=[final()], elo={"Ada": 1000})
         second = self.stats(finals=[final(worst=["Ada"])], elo={"Ada": 2000})
         self.assertEqual(first["ovr"], second["ovr"])
-        self.assertEqual(second["titoli_peggiore"], 1)
         self.assertNotEqual(first["elo"], second["elo"])
 
     def test_no_games_have_no_fabricated_rating_history_or_comparison(self):
@@ -146,33 +137,23 @@ class OVRTests(unittest.TestCase):
         comparison = ratings.calculate_comparison("Dina", PLAYERS, pd.DataFrame([match()]))
         self.assertEqual(comparison["player_values"], [])
 
-    def test_benchmark_has_only_three_components_and_excludes_unplayed_members(self):
+    def test_benchmark_has_two_components_and_excludes_unplayed_members(self):
         frame = pd.DataFrame([match()])
         full = ratings.calculate_comparison("Ada", PLAYERS, frame)
         active = ratings.calculate_comparison("Ada", PLAYERS.iloc[:2], frame)
         self.assertEqual(full["avg_values"], active["avg_values"])
-        self.assertEqual(full["categories"], ["Gol", "Risultati", "MVP"])
+        self.assertEqual(full["categories"], ["Gol", "Risultati"])
         self.assertEqual(full["active_players"], 2)
 
-    def test_cerchia_filter_limits_awards_form_history_but_preserves_full_context(self):
+    def test_cerchia_filter_limits_form_history_but_preserves_full_context(self):
         frame = pd.DataFrame([match(1, team_b="Ciro"), match(2)])
-        awards = pd.DataFrame([final(1), final(2, ["Beto"])])
-        context = ratings.build_context(PLAYERS, frame, awards, CALIBRATION)
+        context = ratings.build_context(PLAYERS, frame, calibration=CALIBRATION)
         filtered = logic.filter_internal_matches(frame, ["Ada", "Beto", "Dina"])
-        stats = ratings.calculate_player_stats("Ada", PLAYERS, filtered, awards, rating_context=context)
+        stats = ratings.calculate_player_stats("Ada", PLAYERS, filtered, rating_context=context)
         self.assertEqual(stats["pg"], 1)
-        self.assertEqual(stats["titoli_mvp"], 0)
-        self.assertEqual(stats["mvp_partite"], 1)
         self.assertEqual([row["match_id"] for row in stats["history"]], [2])
         self.assertEqual(stats["last_match"]["expected"], context["by_player"]["Ada"][1]["expected"])
         self.assertEqual(stats["ovr_details"]["goal_reference"], CALIBRATION["goal_reference"])
-        self.assertEqual(logic.calculate_player_vote_stats(filtered, awards).get("Ada", {}).get("titoli_mvp", 0), 0)
-
-    def test_legacy_mvp_titles_remain_usable(self):
-        legacy = [{"id_partita": 1, "giocatore": "Ada", "voto": 8}, {"id_partita": 1, "giocatore": "Beto", "voto": 5}]
-        stats = self.stats(finals=legacy)
-        self.assertEqual(stats["titoli_mvp"], 1)
-        self.assertEqual(stats["mvp_partite"], 1)
 
     def test_history_delta_and_explanation_follow_last_played_game(self):
         stats = self.stats([match(1, "S", 0), match(2, "V", 4)])
@@ -208,7 +189,7 @@ class OVRTests(unittest.TestCase):
         frame = pd.DataFrame([match()])
         self.assertEqual(logic.calculate_player_fifa_stats("Ada", PLAYERS, frame)["ovr"],
                          ratings.calculate_player_stats("Ada", PLAYERS, frame)["ovr"])
-        self.assertEqual(len(logic.calculate_radar_metrics("Ada", PLAYERS, frame)["categories"]), 3)
+        self.assertEqual(len(logic.calculate_radar_metrics("Ada", PLAYERS, frame)["categories"]), 2)
 
 
 if __name__ == "__main__":

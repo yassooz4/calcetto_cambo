@@ -11,7 +11,7 @@ from test_ovr import PLAYERS, final, match
 st.set_page_config(page_title="Anteprima Rating Cambo", layout="wide")
 ui_components.inject_custom_theme()
 st.markdown("### 🎴 Scheda Membro · Rating Cambo")
-st.caption("Gol, risultati e MVP · Stima prudente con pochi dati · Forma delle ultime cinque partite")
+st.caption("Gol e risultati · Stima prudente con pochi dati · Forma delle ultime cinque partite")
 name = st.selectbox("Giocatore", PLAYERS["nome_completo"], index=0)
 strict = st.checkbox("Solo partite 100% Cerchia")
 matches = pd.DataFrame([match(i, "V" if i >= 5 else "S", 3 if i >= 5 else 0,
