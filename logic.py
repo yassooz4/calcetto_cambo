@@ -360,25 +360,114 @@ def calculate_player_vote_stats(
     return stats
 
 
+LEADERBOARD_WINDOW_OPTIONS: List[Optional[int]] = [None, 5, 10, 15, 20, 25]
+LEADERBOARD_SORT_OPTIONS: List[str] = ["Punti", "Media Punti", "ELO", "% Vittoria"]
+
+
+def sort_matches_chronologically(df_partite: pd.DataFrame) -> pd.DataFrame:
+    """Ordina le partite in ordine cronologico crescente (data, id_partita)."""
+    if df_partite is None or df_partite.empty:
+        cols = df_partite.columns if df_partite is not None else []
+        return pd.DataFrame(columns=cols)
+    df_sorted = df_partite.copy()
+    if "data" in df_sorted.columns and "id_partita" in df_sorted.columns:
+        df_sorted = df_sorted.sort_values(by=["data", "id_partita"], ascending=[True, True])
+    return df_sorted.reset_index(drop=True)
+
+
+def slice_recent_matches(df_partite: pd.DataFrame, window: Optional[int] = None) -> pd.DataFrame:
+    """Restituisce le ultime `window` partite globali ordinate cronologicamente (o tutte se window è None)."""
+    df_sorted = sort_matches_chronologically(df_partite)
+    if window is not None and window > 0 and len(df_sorted) > window:
+        return df_sorted.tail(window).copy().reset_index(drop=True)
+    return df_sorted
+
+
+def _compute_window_elo_deltas(
+    df_giocatori: pd.DataFrame,
+    df_partite_all: pd.DataFrame,
+    window: Optional[int] = None,
+    k_factor: float = 32.0,
+    initial_elo: float = 1500.0,
+) -> Dict[str, float]:
+    """Calcola la variazione ELO (Delta ELO) accumulata da ciascun giocatore nella finestra globale selezionata."""
+    df_sorted = sort_matches_chronologically(df_partite_all)
+    if df_sorted.empty:
+        return {}
+
+    elo: Dict[str, float] = {}
+    if df_giocatori is not None and not df_giocatori.empty and "nome_completo" in df_giocatori.columns:
+        for nome in df_giocatori["nome_completo"].dropna().unique():
+            clean = str(nome).strip()
+            if clean:
+                elo[clean] = float(initial_elo)
+
+    total_m = len(df_sorted)
+    start_idx = max(0, total_m - window) if (window is not None and window > 0) else 0
+    deltas: Dict[str, float] = {}
+
+    for idx, match in df_sorted.iterrows():
+        sq_a = [p.strip() for p in str(match.get("squadra_a_giocatori", "")).split(",") if p.strip()]
+        sq_b = [p.strip() for p in str(match.get("squadra_b_giocatori", "")).split(",") if p.strip()]
+        if not sq_a or not sq_b:
+            continue
+
+        for p in sq_a + sq_b:
+            elo.setdefault(p, float(initial_elo))
+
+        gol_a = int(match.get("gol_squadra_a", 0))
+        gol_b = int(match.get("gol_squadra_b", 0))
+        avg_a = sum(elo[p] for p in sq_a) / len(sq_a)
+        avg_b = sum(elo[p] for p in sq_b) / len(sq_b)
+        exp_a = 1.0 / (1.0 + 10.0 ** ((avg_b - avg_a) / 400.0))
+        score_a = 1.0 if gol_a > gol_b else (0.0 if gol_a < gol_b else 0.5)
+        margin_mult = 1.0 + math.log(1.0 + abs(gol_a - gol_b))
+        raw_delta_a = k_factor * margin_mult * (score_a - exp_a)
+
+        in_win = idx >= start_idx
+        for p in sq_a:
+            before = elo[p]
+            after = round(before + raw_delta_a, 1)
+            elo[p] = after
+            if in_win:
+                deltas[p] = round(deltas.get(p, 0.0) + (after - before), 1)
+        for p in sq_b:
+            before = elo[p]
+            after = round(before - raw_delta_a, 1)
+            elo[p] = after
+            if in_win:
+                deltas[p] = round(deltas.get(p, 0.0) + (after - before), 1)
+
+    return deltas
+
+
 def calculate_leaderboard(
     df_giocatori: pd.DataFrame, 
     df_partite: pd.DataFrame,
     elo_ratings: Optional[Dict[str, float]] = None,
     giocatori_filtrati: Optional[List[str]] = None,
-    df_voti: Optional[pd.DataFrame] = None
+    df_voti: Optional[pd.DataFrame] = None,
+    window: Optional[int] = None,
+    sort_by: str = "Punti",
 ) -> pd.DataFrame:
     """
-    Calcola la classifica generale dei giocatori:
-    Punti (V*3 + P*1), Partite Giocate (PG), V, P, S, % Vittoria, ELO Attuale,
-    Titoli MVP, Titoli Peggiore, Media Voto Pagelle.
+    Calcola la classifica generale dei giocatori (su tutto lo storico o sulle ultime `window` gare globali):
+    Punti (V*3 + P*1), Media Punti, Partite Giocate (PG), V, P, S, % Vittoria, ELO Attuale,
+    Delta ELO, Ultimi 5 (basati sulle ultime 5 gare globali della finestra), Titoli MVP, Titoli Peggiore, Media Voto.
     Se passato 'giocatori_filtrati', include solo tali giocatori.
     """
     if elo_ratings is None:
         elo_ratings, _ = calculate_elo_ratings(df_giocatori, df_partite, giocatori_filtrati=giocatori_filtrati)
 
-    vote_stats = calculate_player_vote_stats(df_partite, df_voti, giocatori_filtrati=giocatori_filtrati) if df_voti is not None else {}
+    df_window = slice_recent_matches(df_partite, window=window)
+    elo_deltas = _compute_window_elo_deltas(df_giocatori, df_partite, window=window)
+    vote_stats = calculate_player_vote_stats(df_window, df_voti, giocatori_filtrati=giocatori_filtrati) if df_voti is not None else {}
 
-    cols_default = ["Giocatore", "Punti", "PG", "V", "P", "S", "% Vittoria", "ELO", "Ultimi 5", "Titoli MVP", "Titoli Peggiore", "Media Voto"]
+    cols_default = [
+        "Giocatore", "Punti", "Media Punti", "PG", "V", "P", "S",
+        "% Vittoria", "ELO", "Delta ELO", "Ultimi 5", "Esiti Ultimi 5",
+        "Titoli MVP", "Titoli Peggiore", "Media Voto"
+    ]
     if df_giocatori.empty:
         return pd.DataFrame(columns=cols_default)
 
@@ -389,17 +478,17 @@ def calculate_leaderboard(
         nome = str(row["nome_completo"]).strip()
         if nome:
             if filter_set is None or nome in filter_set:
-                stats[nome] = {"PG": 0, "V": 0, "P": 0, "S": 0, "outcomes": []}
+                stats[nome] = {"PG": 0, "V": 0, "P": 0, "S": 0}
 
-    if not df_partite.empty:
-        df_ordered = df_partite.copy()
-        if "data" in df_ordered.columns and "id_partita" in df_ordered.columns:
-            df_ordered = df_ordered.sort_values(by=["data", "id_partita"], ascending=[True, True])
-        for _, match in df_ordered.iterrows():
+    global_match_outcomes: List[Dict[str, str]] = []
+    if not df_window.empty:
+        for _, match in df_window.iterrows():
             raw_a = str(match.get("squadra_a_giocatori", ""))
             raw_b = str(match.get("squadra_b_giocatori", ""))
             sq_a = [p.strip() for p in raw_a.split(",") if p.strip()]
             sq_b = [p.strip() for p in raw_b.split(",") if p.strip()]
+            if not sq_a and not sq_b:
+                continue
 
             gol_a = int(match.get("gol_squadra_a", 0))
             gol_b = int(match.get("gol_squadra_b", 0))
@@ -411,25 +500,29 @@ def calculate_leaderboard(
             else:
                 esito_a, esito_b = "P", "P"
 
+            match_map: Dict[str, str] = {}
             for p in sq_a:
+                match_map[p] = esito_a
                 if filter_set is not None and p not in filter_set:
                     continue
                 if p not in stats:
-                    stats[p] = {"PG": 0, "V": 0, "P": 0, "S": 0, "outcomes": []}
+                    stats[p] = {"PG": 0, "V": 0, "P": 0, "S": 0}
                 stats[p]["PG"] += 1
                 stats[p][esito_a] += 1
-                stats[p]["outcomes"].append(esito_a)
 
             for p in sq_b:
+                match_map[p] = esito_b
                 if filter_set is not None and p not in filter_set:
                     continue
                 if p not in stats:
-                    stats[p] = {"PG": 0, "V": 0, "P": 0, "S": 0, "outcomes": []}
+                    stats[p] = {"PG": 0, "V": 0, "P": 0, "S": 0}
                 stats[p]["PG"] += 1
                 stats[p][esito_b] += 1
-                stats[p]["outcomes"].append(esito_b)
 
-    badge_map = {"V": "🟢V", "P": "🟡P", "S": "🔴S"}
+            global_match_outcomes.append(match_map)
+
+    recent_five_matches = global_match_outcomes[-5:]
+    badge_map = {"V": "🟢V", "P": "🟡P", "S": "🔴S", "—": "⚪—"}
     rows = []
     for player, s in stats.items():
         pg = s["PG"]
@@ -437,9 +530,13 @@ def calculate_leaderboard(
         p = s["P"]
         sc = s["S"]
         punti = (v * 3) + (p * 1)
+        media_punti = round(punti / pg, 2) if pg > 0 else 0.0
         win_rate = round((v / pg * 100), 1) if pg > 0 else 0.0
-        current_elo = elo_ratings.get(player, 1500.0)
-        last_five = " ".join(badge_map.get(o, o) for o in s["outcomes"][-5:]) if s["outcomes"] else "—"
+        current_elo = round(float(elo_ratings.get(player, 1500.0)), 1)
+        delta_elo = round(float(elo_deltas.get(player, 0.0)), 1)
+
+        esiti_ultimi_5 = [m_map.get(player, "—") for m_map in recent_five_matches]
+        last_five = " ".join(badge_map.get(o, o) for o in esiti_ultimi_5) if esiti_ultimi_5 else "—"
 
         p_vote_info = vote_stats.get(player, {})
         mvp_titles = p_vote_info.get("titoli_mvp", 0)
@@ -449,24 +546,31 @@ def calculate_leaderboard(
         rows.append({
             "Giocatore": player,
             "Punti": punti,
+            "Media Punti": media_punti,
             "PG": pg,
             "V": v,
             "P": p,
             "S": sc,
             "% Vittoria": win_rate,
-            "ELO": round(current_elo, 1),
+            "ELO": current_elo,
+            "Delta ELO": delta_elo,
             "Ultimi 5": last_five,
+            "Esiti Ultimi 5": esiti_ultimi_5,
             "Titoli MVP": mvp_titles,
             "Titoli Peggiore": worst_titles,
-            "Media Voto": media_voto
+            "Media Voto": media_voto,
         })
 
     df_res = pd.DataFrame(rows)
     if not df_res.empty:
-        df_res = df_res.sort_values(
-            by=["Punti", "% Vittoria", "ELO", "Titoli MVP", "PG", "Giocatore"],
-            ascending=[False, False, False, False, False, True]
-        ).reset_index(drop=True)
+        sort_orders = {
+            "Punti": (["Punti", "Media Punti", "% Vittoria", "ELO", "Titoli MVP", "PG", "Giocatore"], [False, False, False, False, False, False, True]),
+            "Media Punti": (["Media Punti", "Punti", "% Vittoria", "ELO", "PG", "Giocatore"], [False, False, False, False, False, True]),
+            "ELO": (["ELO", "Punti", "Media Punti", "% Vittoria", "PG", "Giocatore"], [False, False, False, False, False, True]),
+            "% Vittoria": (["% Vittoria", "Punti", "Media Punti", "ELO", "PG", "Giocatore"], [False, False, False, False, False, True]),
+        }
+        sort_cols, sort_asc = sort_orders.get(sort_by, sort_orders["Punti"])
+        df_res = df_res.sort_values(by=sort_cols, ascending=sort_asc).reset_index(drop=True)
 
     return df_res
 
@@ -940,21 +1044,24 @@ def calculate_form_analysis(
     initial_elo: float = 1500.0,
 ) -> Dict[str, Any]:
     """
-    Analizza lo stato di forma dei giocatori sulle ultime `window` partite disputate
+    Analizza lo stato di forma dei giocatori sulle ultime `window` partite GLOBALI disputate dal gruppo
     (oppure su tutte le partite se `window is None`).
+    Se un giocatore non era presente in una delle gare della finestra globale, quella gara resta
+    registrata come assenza ('—') senza andare a ripescare partite personali più vecchie.
 
     Restituisce:
-    - table: DataFrame completo ordinato per Indice Forma (0-100)
-    - top_on_fire: lista dei migliori 3 giocatori in forma (con almeno min_games_podium gare nel periodo)
-    - top_cold: lista dei 3 giocatori meno in forma (con almeno min_games_podium gare nel periodo)
+    - table: DataFrame completo ordinato per presenza attiva e Indice Forma (0-100)
+    - top_on_fire: lista dei migliori 3 giocatori in forma (con almeno min_games_podium gare nella finestra)
+    - top_cold: lista dei 3 giocatori meno in forma (con almeno min_games_podium gare nella finestra)
     - awards: dizionario con i primati attuali (striscia vittorie, imbattibilità, digiuno, balzo/crollo ELO, bomber)
-    - elo_history: storico ELO per giocatore ritagliato sulla finestra selezionata (incluso punto di partenza)
+    - elo_history: storico ELO per giocatore allineato alle gare globali della finestra
     - effective_min_games: soglia presenze effettivamente applicata ai podi
+    - window_matches_count: numero effettivo di partite globali incluse nella finestra
     """
     empty_cols = [
-        "Giocatore", "Stato", "Freccia", "Indice Forma", "Ultime Gare",
-        "PG Periodo", "V", "P", "S", "Punti Periodo", "% Vitt. Periodo",
-        "% Vitt. Storica", "Trend PPG", "Delta ELO", "ELO Attuale",
+        "Giocatore", "Stato", "Freccia", "Indice Forma", "Ultime Gare", "Presenze",
+        "PG Periodo", "Finestra Gare", "V", "P", "S", "Punti Periodo", "Media Punti Periodo",
+        "% Vitt. Periodo", "% Vitt. Storica", "Trend PPG", "Delta ELO", "ELO Attuale",
         "Diff. Reti", "Gol Periodo", "Serie Vittorie", "Imbattibilita", "Digiuno Vittorie", "Serie Sconfitte"
     ]
     if df_partite is None or df_partite.empty:
@@ -965,6 +1072,7 @@ def calculate_form_analysis(
             "awards": {},
             "elo_history": {},
             "effective_min_games": 0,
+            "window_matches_count": 0,
         }
 
     filter_set = (
@@ -980,11 +1088,11 @@ def calculate_form_analysis(
             if clean:
                 elo[clean] = float(initial_elo)
 
-    df_sorted = df_partite.copy()
-    if "data" in df_sorted.columns and "id_partita" in df_sorted.columns:
-        df_sorted = df_sorted.sort_values(by=["data", "id_partita"], ascending=[True, True])
+    df_sorted = sort_matches_chronologically(df_partite)
 
-    by_player: Dict[str, List[Dict[str, Any]]] = {}
+    # 1. Passaggio cronologico completo per calcolare l'ELO reale e mappare ogni partita globale
+    career_by_player: Dict[str, List[Dict[str, Any]]] = {}
+    global_matches: List[Dict[str, Any]] = []
 
     for _, match in df_sorted.iterrows():
         sq_a = [p.strip() for p in str(match.get("squadra_a_giocatori", "")).split(",") if p.strip()]
@@ -994,6 +1102,8 @@ def calculate_form_analysis(
 
         for p in sq_a + sq_b:
             elo.setdefault(p, float(initial_elo))
+
+        elo_before_snapshot = dict(elo)
 
         gol_a = int(match.get("gol_squadra_a", 0))
         gol_b = int(match.get("gol_squadra_b", 0))
@@ -1017,6 +1127,7 @@ def calculate_form_analysis(
         date_str = str(match.get("data", ""))
         label = f"{date_str} (#{match_id})"
 
+        participants_rec: Dict[str, Dict[str, Any]] = {}
         for roster, own_g, opp_g, signed_delta in [
             (sq_a, gol_a, gol_b, raw_delta_a),
             (sq_b, gol_b, gol_a, -raw_delta_a),
@@ -1028,7 +1139,7 @@ def calculate_form_analysis(
                 elo_before = elo[p]
                 elo_after = round(elo_before + signed_delta, 1)
                 elo[p] = elo_after
-                by_player.setdefault(p, []).append({
+                rec = {
                     "match_id": match_id,
                     "date": date_str,
                     "label": label,
@@ -1040,104 +1151,167 @@ def calculate_form_analysis(
                     "elo_before": elo_before,
                     "elo_after": elo_after,
                     "delta_elo": round(elo_after - elo_before, 1),
-                })
+                }
+                participants_rec[p] = rec
+                career_by_player.setdefault(p, []).append(rec)
 
-    badge_map = {"V": "🟢V", "P": "🟡P", "S": "🔴S"}
+        global_matches.append({
+            "match_id": match_id,
+            "date": date_str,
+            "label": label,
+            "participants": participants_rec,
+            "elo_before_snapshot": elo_before_snapshot,
+            "elo_after_snapshot": dict(elo),
+        })
+
+    if not global_matches:
+        return {
+            "table": pd.DataFrame(columns=empty_cols),
+            "top_on_fire": [],
+            "top_cold": [],
+            "awards": {},
+            "elo_history": {},
+            "effective_min_games": 0,
+            "window_matches_count": 0,
+        }
+
+    # 2. Taglio della Finestra Globale (ultime W partite disputate complessivamente)
+    window_matches = (
+        global_matches[-window:]
+        if (window is not None and window > 0)
+        else list(global_matches)
+    )
+    w_len = len(window_matches)
+    global_weights = (
+        [1.0]
+        if w_len == 1
+        else [0.6 + 0.8 * (idx / float(w_len - 1)) for idx in range(w_len)]
+    )
+    start_label = "Inizio finestra" if w_len < len(global_matches) else "Inizio"
+
+    badge_map = {"V": "🟢V", "P": "🟡P", "S": "🔴S", "—": "⚪—"}
     rows: List[Dict[str, Any]] = []
     elo_history_window: Dict[str, List[Tuple[str, float]]] = {}
 
-    for player, all_recs in by_player.items():
+    for player, all_recs in career_by_player.items():
         if filter_set is not None and player not in filter_set:
             continue
         if not all_recs:
             continue
 
-        rec_slice = all_recs[-window:] if (window is not None and window > 0) else list(all_recs)
-        n_rec = len(rec_slice)
-
-        # Storico ELO della finestra (include il valore immediatamente precedente all'inizio della finestra)
-        start_label = "Inizio finestra" if len(rec_slice) < len(all_recs) else "Inizio"
-        pts_timeline = [(start_label, rec_slice[0]["elo_before"])]
-        for r in rec_slice:
-            pts_timeline.append((r["label"], r["elo_after"]))
+        # Timeline ELO allineata alle gare globali della finestra (piatta nei turni di assenza)
+        base_elo = float(window_matches[0]["elo_before_snapshot"].get(player, initial_elo))
+        pts_timeline = [(start_label, base_elo)]
+        for wm in window_matches:
+            pts_timeline.append((wm["label"], float(wm["elo_after_snapshot"].get(player, base_elo))))
         elo_history_window[player] = pts_timeline
 
-        # 1. Punti ponderati per recenza (55%)
-        if n_rec == 1:
-            weights = [1.0]
-        else:
-            weights = [0.6 + 0.8 * (idx / float(n_rec - 1)) for idx in range(n_rec)]
-        w_sum = sum(weights)
-        weighted_pts_norm = sum(w * (r["points"] / 3.0) for w, r in zip(weights, rec_slice)) / w_sum
+        # Slot del giocatore su ciascuna gara della finestra globale (None = assente)
+        window_slots: List[Optional[Dict[str, Any]]] = [
+            wm["participants"].get(player) for wm in window_matches
+        ]
+        esiti_window: List[str] = [slot["result"] if slot is not None else "—" for slot in window_slots]
+        played_pairs: List[Tuple[float, Dict[str, Any]]] = [
+            (gw, slot) for gw, slot in zip(global_weights, window_slots) if slot is not None
+        ]
+        rec_played = [slot for _, slot in played_pairs]
+        n_rec = len(rec_played)
+        attendance_ratio = n_rec / float(w_len) if w_len > 0 else 0.0
 
-        # 2. Momentum ELO medio per gara nella finestra (30%)
-        delta_elo_sum = round(rec_slice[-1]["elo_after"] - rec_slice[0]["elo_before"], 1)
-        avg_delta_elo = delta_elo_sum / float(n_rec)
-        elo_norm = 0.5 + 0.5 * math.tanh(avg_delta_elo / 22.0)
-
-        # 3. Impatto differenza reti squadra + media gol individuali noti (15%)
-        gd_sum = sum(r["goal_diff"] for r in rec_slice)
-        avg_gd = gd_sum / float(n_rec)
-        known_goal_recs = [r for r in rec_slice if r["goals_known"]]
-        goals_sum = sum(r["goals"] for r in known_goal_recs)
-        gpg_rec = (goals_sum / float(len(known_goal_recs))) if known_goal_recs else 0.0
-        gd_norm = 0.5 + 0.5 * math.tanh((avg_gd + 0.35 * gpg_rec) / 4.0)
-
-        form_index = round(100.0 * (0.55 * weighted_pts_norm + 0.30 * elo_norm + 0.15 * gd_norm), 1)
-
-        # Statistiche di periodo e storiche
-        v_rec = sum(1 for r in rec_slice if r["result"] == "V")
-        p_rec = sum(1 for r in rec_slice if r["result"] == "P")
-        s_rec = sum(1 for r in rec_slice if r["result"] == "S")
-        pts_rec = sum(r["points"] for r in rec_slice)
-        win_rate_rec = round(100.0 * v_rec / float(n_rec), 1)
-
+        # Statistiche storiche complessive
         total_pg = len(all_recs)
         v_all = sum(1 for r in all_recs if r["result"] == "V")
         win_rate_all = round(100.0 * v_all / float(total_pg), 1)
         career_ppg = sum(r["points"] for r in all_recs) / float(total_pg)
-        recent_ppg = pts_rec / float(n_rec)
-        ppg_delta = round(recent_ppg - career_ppg, 2)
 
-        # Strisce attualmente aperte (sull'intera sequenza cronologica fino all'ultima partita)
-        all_outcomes = [r["result"] for r in all_recs]
-        win_streak = _tail_streak(all_outcomes, {"V"})
-        unbeaten_streak = _tail_streak(all_outcomes, {"V", "P"})
-        winless_streak = _tail_streak(all_outcomes, {"P", "S"})
-        loss_streak = _tail_streak(all_outcomes, {"S"})
+        # Strisce attualmente aperte sulla sequenza GLOBALE (un'assenza interrompe la striscia attiva)
+        all_global_outcomes = [
+            gm["participants"][player]["result"] if player in gm["participants"] else "—"
+            for gm in global_matches
+        ]
+        win_streak = _tail_streak(all_global_outcomes, {"V"})
+        unbeaten_streak = _tail_streak(all_global_outcomes, {"V", "P"})
+        winless_streak = _tail_streak(all_global_outcomes, {"P", "S"})
+        loss_streak = _tail_streak(all_global_outcomes, {"S"})
 
-        # Classificazione Stato Momentum (stile EA Sports FC Live Form)
-        if form_index >= 72.0 or win_streak >= 3 or (form_index >= 66.0 and ppg_delta >= 0.45):
-            status_code, status_label, arrow = "on_fire", "🔥 On Fire", "⬆️"
-        elif form_index >= 58.0 or ppg_delta >= 0.30:
-            status_code, status_label, arrow = "rising", "↗️ In Crescita", "↗️"
-        elif form_index <= 28.0 or loss_streak >= 3 or (winless_streak >= 4 and form_index <= 38.0):
-            status_code, status_label, arrow = "crisis", "🧊 In Crisi", "⬇️"
-        elif form_index <= 42.0 or ppg_delta <= -0.30:
-            status_code, status_label, arrow = "falling", "↘️ In Calo", "↘️"
+        delta_elo_sum = round(pts_timeline[-1][1] - pts_timeline[0][1], 1)
+
+        if n_rec == 0:
+            # Nessuna presenza nelle ultime W gare globali
+            form_index = 0.0
+            v_rec = p_rec = s_rec = pts_rec = gd_sum = goals_sum = known_count = 0
+            media_pts_rec = 0.0
+            win_rate_rec = 0.0
+            ppg_delta = round(-career_ppg, 2)
+            status_code, status_label, arrow = "absent", "👻 Assente", "⏸️"
         else:
-            status_code, status_label, arrow = "stable", "➡️ Stabile", "➡️"
+            # 1. Punti ponderati sulla posizione temporale nella finestra globale (55%)
+            w_sum = sum(gw for gw, _ in played_pairs)
+            weighted_pts_norm = sum(gw * (r["points"] / 3.0) for gw, r in played_pairs) / w_sum
 
-        # Sequenza visiva esiti nella finestra (mostra fino agli ultimi 8 badge per leggibilità tabellare)
-        display_outcomes = [r["result"] for r in rec_slice[-8:]]
+            # 2. Momentum ELO medio per gara giocata nella finestra (30%)
+            avg_delta_elo = delta_elo_sum / float(n_rec)
+            elo_norm = 0.5 + 0.5 * math.tanh(avg_delta_elo / 22.0)
+
+            # 3. Impatto differenza reti squadra + media gol individuali noti (15%)
+            gd_sum = sum(r["goal_diff"] for r in rec_played)
+            avg_gd = gd_sum / float(n_rec)
+            known_goal_recs = [r for r in rec_played if r["goals_known"]]
+            known_count = len(known_goal_recs)
+            goals_sum = sum(r["goals"] for r in known_goal_recs)
+            gpg_rec = (goals_sum / float(known_count)) if known_goal_recs else 0.0
+            gd_norm = 0.5 + 0.5 * math.tanh((avg_gd + 0.35 * gpg_rec) / 4.0)
+
+            raw_form_index = 100.0 * (0.55 * weighted_pts_norm + 0.30 * elo_norm + 0.15 * gd_norm)
+            # Smorzamento verso il neutro (50) proporzionale alle presenze effettive nella finestra globale (PG / W)
+            form_index = round(50.0 + attendance_ratio * (raw_form_index - 50.0), 1)
+
+            v_rec = sum(1 for r in rec_played if r["result"] == "V")
+            p_rec = sum(1 for r in rec_played if r["result"] == "P")
+            s_rec = sum(1 for r in rec_played if r["result"] == "S")
+            pts_rec = sum(r["points"] for r in rec_played)
+            media_pts_rec = round(pts_rec / float(n_rec), 2)
+            win_rate_rec = round(100.0 * v_rec / float(n_rec), 1)
+            recent_ppg = pts_rec / float(n_rec)
+            ppg_delta = round(recent_ppg - career_ppg, 2)
+            eff_ppg_delta = ppg_delta * attendance_ratio
+
+            # Classificazione Stato Momentum (stile EA Sports FC Live Form)
+            if form_index >= 72.0 or win_streak >= 3 or (form_index >= 66.0 and eff_ppg_delta >= 0.45):
+                status_code, status_label, arrow = "on_fire", "🔥 On Fire", "⬆️"
+            elif form_index >= 58.0 or eff_ppg_delta >= 0.30:
+                status_code, status_label, arrow = "rising", "↗️ In Crescita", "↗️"
+            elif form_index <= 28.0 or loss_streak >= 3 or (winless_streak >= 4 and form_index <= 38.0):
+                status_code, status_label, arrow = "crisis", "🧊 In Crisi", "⬇️"
+            elif form_index <= 42.0 or eff_ppg_delta <= -0.30:
+                status_code, status_label, arrow = "falling", "↘️ In Calo", "↘️"
+            else:
+                status_code, status_label, arrow = "stable", "➡️ Stabile", "➡️"
+
+        # Sequenza visiva esiti sulla finestra globale (fino agli ultimi 8 slot)
+        display_outcomes = esiti_window[-8:]
         outcomes_badges = " ".join(badge_map[o] for o in display_outcomes)
-        if len(rec_slice) > 8:
+        if len(esiti_window) > 8:
             outcomes_badges = f"… {outcomes_badges}"
 
         rows.append({
             "Giocatore": player,
+            "Attivo Periodo": n_rec > 0,
             "Stato": status_label,
             "StatoCode": status_code,
             "Freccia": arrow,
             "Indice Forma": form_index,
             "Ultime Gare": outcomes_badges,
-            "Esiti Lista": [r["result"] for r in rec_slice],
+            "Esiti Lista": esiti_window,
+            "Presenze": f"{n_rec}/{w_len}",
             "PG Periodo": n_rec,
+            "Finestra Gare": w_len,
             "PG Totali": total_pg,
             "V": v_rec,
             "P": p_rec,
             "S": s_rec,
             "Punti Periodo": pts_rec,
+            "Media Punti Periodo": media_pts_rec,
             "% Vitt. Periodo": win_rate_rec,
             "% Vitt. Storica": win_rate_all,
             "Trend PPG": ppg_delta,
@@ -1145,7 +1319,7 @@ def calculate_form_analysis(
             "ELO Attuale": elo[player],
             "Diff. Reti": gd_sum,
             "Gol Periodo": goals_sum,
-            "Gare Gol Note": len(known_goal_recs),
+            "Gare Gol Note": known_count,
             "Serie Vittorie": win_streak,
             "Imbattibilita": unbeaten_streak,
             "Digiuno Vittorie": winless_streak,
@@ -1160,16 +1334,18 @@ def calculate_form_analysis(
             "awards": {},
             "elo_history": {},
             "effective_min_games": 0,
+            "window_matches_count": w_len,
         }
 
     df_table = pd.DataFrame(rows).sort_values(
-        by=["Indice Forma", "Punti Periodo", "Delta ELO", "Diff. Reti", "Giocatore"],
-        ascending=[False, False, False, False, True],
+        by=["Attivo Periodo", "Indice Forma", "Punti Periodo", "Delta ELO", "Diff. Reti", "Giocatore"],
+        ascending=[False, False, False, False, False, True],
     ).reset_index(drop=True)
 
-    max_pg_period = int(df_table["PG Periodo"].max())
-    effective_min = min(max(1, min_games_podium), max_pg_period)
-    eligible = [r for r in df_table.to_dict("records") if r["PG Periodo"] >= effective_min]
+    active_records = [r for r in df_table.to_dict("records") if r["PG Periodo"] > 0]
+    max_pg_period = max((int(r["PG Periodo"]) for r in active_records), default=0)
+    effective_min = min(max(1, min_games_podium), max_pg_period) if max_pg_period > 0 else 0
+    eligible = [r for r in active_records if r["PG Periodo"] >= effective_min] if effective_min > 0 else []
 
     top_on_fire = eligible[:3]
     on_fire_names = {r["Giocatore"] for r in top_on_fire}
@@ -1178,29 +1354,37 @@ def calculate_form_analysis(
         eligible,
         key=lambda r: (r["Indice Forma"], r["Punti Periodo"], r["Delta ELO"], r["Diff. Reti"], r["Giocatore"]),
     )
-    # Evita sovrapposizione con i Top 3 On Fire quando ci sono abbastanza giocatori
     cold_non_overlap = [r for r in cold_sorted if r["Giocatore"] not in on_fire_names]
     top_cold = (cold_non_overlap if len(cold_non_overlap) >= min(3, len(eligible)) else cold_sorted)[:3]
 
-    # Premi / Strisce attuali
-    all_records_list = df_table.to_dict("records")
-    best_win = max(all_records_list, key=lambda r: (r["Serie Vittorie"], r["Indice Forma"]))
-    best_unbeaten = max(all_records_list, key=lambda r: (r["Imbattibilita"], r["Serie Vittorie"], r["Indice Forma"]))
-    worst_winless = max(all_records_list, key=lambda r: (r["Digiuno Vittorie"], r["Serie Sconfitte"], -r["Indice Forma"]))
-    worst_loss = max(all_records_list, key=lambda r: (r["Serie Sconfitte"], r["Digiuno Vittorie"], -r["Indice Forma"]))
-    best_elo = max(eligible, key=lambda r: (r["Delta ELO"], r["Indice Forma"]))
-    worst_elo = min(eligible, key=lambda r: (r["Delta ELO"], r["Indice Forma"]))
-    hot_scorer = max(all_records_list, key=lambda r: (r["Gol Periodo"], -max(1, r["Gare Gol Note"]), r["Indice Forma"]))
-
-    awards = {
-        "best_win_streak": best_win if best_win["Serie Vittorie"] > 0 else None,
-        "best_unbeaten_streak": best_unbeaten if best_unbeaten["Imbattibilita"] > 0 else None,
-        "worst_winless_streak": worst_winless if worst_winless["Digiuno Vittorie"] > 0 else None,
-        "worst_loss_streak": worst_loss if worst_loss["Serie Sconfitte"] > 0 else None,
-        "best_elo_gain": best_elo,
-        "worst_elo_drop": worst_elo,
-        "hot_scorer": hot_scorer if hot_scorer["Gol Periodo"] > 0 else None,
+    # Premi / Strisce attuali (calcolati sui giocatori attivi)
+    awards: Dict[str, Any] = {
+        "best_win_streak": None,
+        "best_unbeaten_streak": None,
+        "worst_winless_streak": None,
+        "worst_loss_streak": None,
+        "best_elo_gain": None,
+        "worst_elo_drop": None,
+        "hot_scorer": None,
     }
+    if active_records:
+        best_win = max(active_records, key=lambda r: (r["Serie Vittorie"], r["Indice Forma"]))
+        best_unbeaten = max(active_records, key=lambda r: (r["Imbattibilita"], r["Serie Vittorie"], r["Indice Forma"]))
+        worst_winless = max(active_records, key=lambda r: (r["Digiuno Vittorie"], r["Serie Sconfitte"], -r["Indice Forma"]))
+        worst_loss = max(active_records, key=lambda r: (r["Serie Sconfitte"], r["Digiuno Vittorie"], -r["Indice Forma"]))
+        hot_scorer = max(active_records, key=lambda r: (r["Gol Periodo"], -max(1, r["Gare Gol Note"]), r["Indice Forma"]))
+
+        awards["best_win_streak"] = best_win if best_win["Serie Vittorie"] > 0 else None
+        awards["best_unbeaten_streak"] = best_unbeaten if best_unbeaten["Imbattibilita"] > 0 else None
+        awards["worst_winless_streak"] = worst_winless if worst_winless["Digiuno Vittorie"] > 0 else None
+        awards["worst_loss_streak"] = worst_loss if worst_loss["Serie Sconfitte"] > 0 else None
+        awards["hot_scorer"] = hot_scorer if hot_scorer["Gol Periodo"] > 0 else None
+
+    if eligible:
+        best_elo = max(eligible, key=lambda r: (r["Delta ELO"], r["Indice Forma"]))
+        worst_elo = min(eligible, key=lambda r: (r["Delta ELO"], r["Indice Forma"]))
+        awards["best_elo_gain"] = best_elo if best_elo["Delta ELO"] > 0 else best_elo
+        awards["worst_elo_drop"] = worst_elo if worst_elo["Delta ELO"] < 0 else worst_elo
 
     return {
         "table": df_table,
@@ -1209,4 +1393,5 @@ def calculate_form_analysis(
         "awards": awards,
         "elo_history": elo_history_window,
         "effective_min_games": effective_min,
+        "window_matches_count": w_len,
     }

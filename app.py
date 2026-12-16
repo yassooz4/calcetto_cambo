@@ -115,6 +115,22 @@ def render_pin_gate():
 
 
 # ==============================================================================
+def _build_window_banner(df_partite: pd.DataFrame, window: Optional[int]) -> str:
+    """Costruisce l'etichetta contestuale con il numero e l'intervallo date delle partite globali filtrate."""
+    df_w = logic.slice_recent_matches(df_partite, window=window)
+    if df_w.empty:
+        return ""
+    n_w = len(df_w)
+    tot = len(df_partite)
+    d_start = str(df_w.iloc[0].get("data", "")).strip()
+    d_end = str(df_w.iloc[-1].get("data", "")).strip()
+    date_span = f"{d_start} → {d_end}" if (d_start and d_end and d_start != d_end) else (d_end or d_start)
+    span_suffix = f" ({date_span})" if date_span else ""
+    if window is None:
+        return f"Storico completo: {n_w} {'partita registrata' if n_w == 1 else 'partite registrate'}{span_suffix}"
+    return f"Filtro attivo: ultime {n_w} partite globali su {tot} totali{span_suffix}"
+
+
 # 3. VISTA A: TABELLONE & CLASSIFICHE (GENERAL, ELO, MARCATORI, COPPIE, STRISCE)
 # ==============================================================================
 def view_dashboard(df_giocatori: pd.DataFrame, df_partite: pd.DataFrame, df_voti: pd.DataFrame, storage_source: str):
@@ -154,35 +170,46 @@ def view_dashboard(df_giocatori: pd.DataFrame, df_partite: pd.DataFrame, df_voti
     # TAB 1: CLASSIFICA GENERALE
     with tab_classifica:
         st.markdown("### 🥇 Classifica Rendimento")
-        df_rank = logic.calculate_leaderboard(df_giocatori, df_partite, elo_ratings)
-        
-        if df_rank.empty:
+        if df_giocatori.empty and df_partite.empty:
             st.info("Nessun dato disponibile. Inizia registrando la prima partita!")
         else:
-            df_display = df_rank.copy()
-            df_display["Pos."] = range(1, len(df_display) + 1)
-            df_display["Cerchia"] = df_display["Giocatore"].apply(lambda x: "⭐ Cerchia" if x in gruppo_set else "—")
-            df_display["% Vittoria"] = df_display["% Vittoria"].apply(lambda x: f"{x:.1f}%")
-            
-            cols = ["Pos.", "Giocatore", "Cerchia", "Punti", "PG", "V", "P", "S", "% Vittoria", "ELO", "Ultimi 5"]
-            st.dataframe(
-                df_display[cols],
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "Pos.": st.column_config.NumberColumn("Pos.", width="small"),
-                    "Giocatore": st.column_config.TextColumn("Giocatore", width="medium"),
-                    "Cerchia": st.column_config.TextColumn("Gruppo", width="small", help="⭐ = Membro Gruppo Ristretto"),
-                    "Punti": st.column_config.NumberColumn("Punti 🏆", help="3 per V, 1 per P, 0 per S"),
-                    "PG": st.column_config.NumberColumn("PG", help="Partite Giocate"),
-                    "V": st.column_config.NumberColumn("V", help="Vittorie"),
-                    "P": st.column_config.NumberColumn("P", help="Pareggi"),
-                    "S": st.column_config.NumberColumn("S", help="Sconfitte"),
-                    "% Vittoria": st.column_config.TextColumn("% Vittoria", help="(Vittorie / PG) * 100"),
-                    "ELO": st.column_config.NumberColumn("Rating ELO ⚡", help="Punteggio ELO dinamico (Inizio 1500)"),
-                    "Ultimi 5": st.column_config.TextColumn("Ultimi 5 🔥", width="medium", help="Esiti delle ultime 5 partite (dalla meno recente alla più recente)"),
-                }
+            ctrl_c1, ctrl_c2 = st.columns([2.4, 1.1])
+            with ctrl_c1:
+                rank_window = st.radio(
+                    "🔎 **Finestra Partite Globali:**",
+                    options=logic.LEADERBOARD_WINDOW_OPTIONS,
+                    index=0,
+                    format_func=lambda w: "Tutte" if w is None else f"Ultime {w}",
+                    horizontal=True,
+                    key="dash_leaderboard_window_radio",
+                )
+            with ctrl_c2:
+                rank_sort = st.selectbox(
+                    "↕️ **Ordina per:**",
+                    options=logic.LEADERBOARD_SORT_OPTIONS,
+                    index=0,
+                    key="dash_leaderboard_sort_sel",
+                )
+
+            df_rank = logic.calculate_leaderboard(
+                df_giocatori,
+                df_partite,
+                elo_ratings,
+                window=rank_window,
+                sort_by=rank_sort,
             )
+
+            if df_rank.empty:
+                st.info("Nessun dato disponibile. Inizia registrando la prima partita!")
+            else:
+                ui_components.render_standings_table(
+                    df_rank,
+                    cerchia_set=gruppo_set,
+                    show_cerchia_badge=True,
+                    highlight_sort=rank_sort,
+                    window_subtitle=_build_window_banner(df_partite, rank_window),
+                    show_delta_elo=(rank_window is not None),
+                )
 
     # TAB 2: CLASSIFICA MARCATORI
     with tab_marcatori:
@@ -441,32 +468,43 @@ def view_gruppo_ristretto(
     with tab_cl_g:
         st.markdown("### 🥇 Classifica Rendimento (Cerchia Ristretta)")
         st.caption("Classifica calcolata esclusivamente sui membri del gruppo ristretto.")
-        df_rank_g = logic.calculate_leaderboard(df_giocatori, df_partite_calc, elo_ratings_c, giocatori_filtrati=gruppo_names)
+        ctrl_g1, ctrl_g2 = st.columns([2.4, 1.1])
+        with ctrl_g1:
+            rank_g_window = st.radio(
+                "🔎 **Finestra Partite Globali:**",
+                options=logic.LEADERBOARD_WINDOW_OPTIONS,
+                index=0,
+                format_func=lambda w: "Tutte" if w is None else f"Ultime {w}",
+                horizontal=True,
+                key="cerchia_leaderboard_window_radio",
+            )
+        with ctrl_g2:
+            rank_g_sort = st.selectbox(
+                "↕️ **Ordina per:**",
+                options=logic.LEADERBOARD_SORT_OPTIONS,
+                index=0,
+                key="cerchia_leaderboard_sort_sel",
+            )
+
+        df_rank_g = logic.calculate_leaderboard(
+            df_giocatori,
+            df_partite_calc,
+            elo_ratings_c,
+            giocatori_filtrati=gruppo_names,
+            window=rank_g_window,
+            sort_by=rank_g_sort,
+        )
 
         if df_rank_g.empty:
             st.info("Nessuna statistica disponibile per i criteri selezionati.")
         else:
-            df_disp_g = df_rank_g.copy()
-            df_disp_g["Pos."] = range(1, len(df_disp_g) + 1)
-            df_disp_g["% Vittoria"] = df_disp_g["% Vittoria"].apply(lambda x: f"{x:.1f}%")
-            
-            cols = ["Pos.", "Giocatore", "Punti", "PG", "V", "P", "S", "% Vittoria", "ELO", "Ultimi 5"]
-            st.dataframe(
-                df_disp_g[cols],
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "Pos.": st.column_config.NumberColumn("Pos.", width="small"),
-                    "Giocatore": st.column_config.TextColumn("Giocatore ⭐", width="medium"),
-                    "Punti": st.column_config.NumberColumn("Punti 🏆", help="3 per V, 1 per P, 0 per S"),
-                    "PG": st.column_config.NumberColumn("PG", help="Partite Giocate"),
-                    "V": st.column_config.NumberColumn("V", help="Vittorie"),
-                    "P": st.column_config.NumberColumn("P", help="Pareggi"),
-                    "S": st.column_config.NumberColumn("S", help="Sconfitte"),
-                    "% Vittoria": st.column_config.TextColumn("% Vittoria", help="(Vittorie / PG) * 100"),
-                    "ELO": st.column_config.NumberColumn("Rating ELO ⚡", help="Rating ELO dinamico"),
-                    "Ultimi 5": st.column_config.TextColumn("Ultimi 5 🔥", width="medium", help="Esiti delle ultime 5 partite (dalla meno recente alla più recente)"),
-                }
+            ui_components.render_standings_table(
+                df_rank_g,
+                cerchia_set=set(gruppo_names),
+                show_cerchia_badge=True,
+                highlight_sort=rank_g_sort,
+                window_subtitle=_build_window_banner(df_partite_calc, rank_g_window),
+                show_delta_elo=(rank_g_window is not None),
             )
 
     # TAB 2: MARCATORI CERCHIA
@@ -795,9 +833,14 @@ def view_stati_di_forma(
         st.info("Nessuna presenza registrata per i giocatori selezionati.")
         return
 
-    window_label = "tutte le partite disputate" if selected_window is None else f"le ultime {selected_window} partite disputate"
+    w_count = analysis.get("window_matches_count", len(df_partite))
+    window_label = (
+        f"tutte le {w_count} partite globali"
+        if selected_window is None
+        else f"le ultime {w_count} partite globali"
+    )
     min_g = analysis["effective_min_games"]
-    podium_subtitle = f"Calcolato su {window_label} (min. {min_g} {'gara' if min_g == 1 else 'gare'} per il podio)"
+    podium_subtitle = f"Finestra globale: {window_label} (min. {min_g} {'presenza' if min_g == 1 else 'presenze'} per il podio)"
 
     top_hot = analysis["top_on_fire"]
     top_cold = analysis["top_cold"]
@@ -862,7 +905,10 @@ def view_stati_di_forma(
     # TAB 1: TABELLONE FORMA COMPLETO
     with tab_tabellone:
         st.markdown("### 📊 Classifica Completa Stato di Forma")
-        st.caption(f"Ordinata per **Indice di Forma (0–100)** su {window_label}. Gli esiti sono letti da sinistra (meno recente) a destra (più recente).")
+        st.caption(
+            f"Calcolata su **{window_label}** del gruppo (non sulle singole presenze personali). "
+            f"Gli esiti vanno da sinistra (meno recente) a destra (più recente); **⚪—** indica assenza."
+        )
 
         df_disp = df_form.copy()
         df_disp["Pos."] = range(1, len(df_disp) + 1)
@@ -870,8 +916,8 @@ def view_stati_di_forma(
         df_disp["% Vitt. Storica"] = df_disp["% Vitt. Storica"].apply(lambda v: f"{v:.1f}%")
 
         display_cols = [
-            "Pos.", "Giocatore", "Stato", "Indice Forma", "Ultime Gare",
-            "PG Periodo", "V", "P", "S", "Punti Periodo",
+            "Pos.", "Giocatore", "Stato", "Indice Forma", "Presenze", "Ultime Gare",
+            "V", "P", "S", "Punti Periodo", "Media Punti Periodo",
             "% Vitt. Periodo", "% Vitt. Storica", "Delta ELO", "Diff. Reti", "Gol Periodo",
         ]
         st.dataframe(
@@ -881,28 +927,29 @@ def view_stati_di_forma(
             column_config={
                 "Pos.": st.column_config.NumberColumn("Pos.", width="small"),
                 "Giocatore": st.column_config.TextColumn("Giocatore", width="medium"),
-                "Stato": st.column_config.TextColumn("Momentum", width="medium", help="Stato attuale confrontato con media punti e strisce aperte"),
-                "Indice Forma": st.column_config.NumberColumn("Indice Forma 🔥", format="%.1f", help="Scala 0–100: 55% punti pesati per recenza, 30% Δ ELO, 15% diff. reti e gol"),
-                "Ultime Gare": st.column_config.TextColumn("Sequenza Esiti", width="medium", help="Dalla meno recente (sinistra) alla più recente (destra)"),
-                "PG Periodo": st.column_config.NumberColumn("PG", help="Partite disputate nella finestra selezionata"),
+                "Stato": st.column_config.TextColumn("Momentum", width="medium", help="Stato attuale sulla finestra globale (👻 Assente se 0 presenze nella finestra)"),
+                "Indice Forma": st.column_config.NumberColumn("Indice Forma 🔥", format="%.1f", help="Scala 0–100 pesata sulla finestra globale e smorzata in proporzione alle presenze (PG/Finestra)"),
+                "Presenze": st.column_config.TextColumn("Presenze", width="small", help="Partite giocate / Partite globali nella finestra"),
+                "Ultime Gare": st.column_config.TextColumn("Sequenza Globale", width="medium", help="Dalla meno recente (sinistra) alla più recente (destra); ⚪— = assente"),
                 "V": st.column_config.NumberColumn("V"),
                 "P": st.column_config.NumberColumn("P"),
                 "S": st.column_config.NumberColumn("S"),
-                "Punti Periodo": st.column_config.NumberColumn("Punti", help="3 per V, 1 per P, 0 per S nella finestra"),
+                "Punti Periodo": st.column_config.NumberColumn("Punti", help="3 per V, 1 per P, 0 per S nella finestra globale"),
+                "Media Punti Periodo": st.column_config.NumberColumn("Media Pt", format="%.2f", help="Punti / Presenze nella finestra globale"),
                 "% Vitt. Periodo": st.column_config.TextColumn("% Vitt. Finestra"),
                 "% Vitt. Storica": st.column_config.TextColumn("% Vitt. Totale", help="Percentuale vittorie complessiva in carriera"),
-                "Delta ELO": st.column_config.NumberColumn("Δ ELO ⚡", format="%+.1f", help="Guadagno o perdita ELO nella finestra selezionata"),
+                "Delta ELO": st.column_config.NumberColumn("Δ ELO ⚡", format="%+.1f", help="Guadagno o perdita ELO nella finestra globale selezionata"),
                 "Diff. Reti": st.column_config.NumberColumn("DR Squadra", format="%+d", help="Differenza reti accumulata dalla propria squadra nel periodo"),
                 "Gol Periodo": st.column_config.NumberColumn("⚽ Gol", help="Gol individuali segnati nelle gare con marcatori registrati"),
             },
         )
 
-        with st.expander("ℹ️ Come funziona l'Indice di Forma (0–100) e il Momentum"):
+        with st.expander("ℹ️ Come funziona l'Indice di Forma (0–100) sulla Finestra Globale"):
             st.write(
-                "- **55% Punti Pesati per Recenza:** Vittoria = 3 pt, Pareggio = 1 pt, Sconfitta = 0 pt, con peso crescente sulle partite più vicine ad oggi.\n"
-                "- **30% Momentum Δ ELO Medio:** Premia chi batte squadre più quotate o vince con ampio scarto, penalizzando le sconfitte inattese.\n"
-                "- **15% Differenza Reti & Impatto Gol:** Tiene conto dello scarto reti medio della squadra e dei gol segnati (senza penalizzare le gare registrate con solo risultato).\n"
-                "- **Stati Momentum (`🔥 On Fire`, `↗️ In Crescita`, `➡️ Stabile`, `↘️ In Calo`, `🧊 In Crisi`):** Combinano l'Indice di Forma con le strisce aperte e lo scostamento rispetto alla propria media punti storica."
+                "- **Finestra Globale Uguale per Tutti:** Il filtro `Ultime N` considera le ultime `N` partite disputate **dal gruppo in generale**. Chi non era presente vede `⚪—` in quella giornata (non vengono ripescate sue vecchie partite).\n"
+                "- **55% Punti Pesati sul Calendario Globale:** Vittoria = 3 pt, Pareggio = 1 pt, Sconfitta = 0 pt, con peso maggiore alle gare più vicine a oggi.\n"
+                "- **30% Momentum Δ ELO & 15% Impatto Reti/Gol:** Premiano le vittorie contro squadre forti, lo scarto reti e i gol realizzati.\n"
+                "- **Impatto delle Assenze:** L'Indice di Forma viene smorzato verso il valore neutro (`50`) in proporzione alle presenze effettive (`PG / N`), mentre chi ha `0` presenze nella finestra risulta `👻 Assente`. Anche le strisce aperte si interrompono in caso di assenza."
             )
 
     # TAB 2: STRISCE APERTE & PRIMATI DEL MOMENTO

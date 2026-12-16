@@ -1765,22 +1765,512 @@ def render_luxury_pin_error(message: str = "Passcode non valido") -> None:
 
 
 # ==============================================================================
-# 7. COMPONENTI GRAFICI SEZIONE "STATI DI FORMA & MOMENTUM"
+# 7. TABELLA CLASSIFICHE PREMIUM (STILE FOTMOB / SOFASCORE / CHAMPIONS LEAGUE)
+# ==============================================================================
+def _render_standings_form_pills(outcomes: List[str]) -> str:
+    """Renderizza le pillole forma (Ultime 5 gare globali) in stile SofaScore/FotMob."""
+    if not outcomes:
+        return "<span style='color:#64748B;font-size:0.78rem;'>—</span>"
+
+    pill_styles = {
+        "V": ("rgba(0, 230, 118, 0.18)", "#34D399", "rgba(0, 230, 118, 0.38)", "Vittoria"),
+        "P": ("rgba(255, 215, 0, 0.16)", "#FBBF24", "rgba(255, 215, 0, 0.35)", "Pareggio"),
+        "S": ("rgba(255, 61, 113, 0.18)", "#FB7185", "rgba(255, 61, 113, 0.38)", "Sconfitta"),
+        "—": ("rgba(148, 163, 184, 0.10)", "#64748B", "rgba(148, 163, 184, 0.22)", "Assente"),
+    }
+    pills_html = []
+    for raw in outcomes[-5:]:
+        code = str(raw).strip()
+        bg, fg, border, tip = pill_styles.get(code, pill_styles["—"])
+        pills_html.append(
+            f"<span class='ucl-form-pill' title='{tip}' "
+            f"style='background:{bg};color:{fg};border:1px solid {border};'>{escape(code)}</span>"
+        )
+    return f"<div class='ucl-form-strip'>{''.join(pills_html)}</div>"
+
+
+def _player_initials(name: str) -> str:
+    parts = [p for p in str(name).strip().split() if p]
+    if not parts:
+        return "?"
+    if len(parts) == 1:
+        return parts[0][:2].upper()
+    return (parts[0][0] + parts[-1][0]).upper()
+
+
+def render_standings_table(
+    df_rank: pd.DataFrame,
+    cerchia_set: Optional[set] = None,
+    show_cerchia_badge: bool = True,
+    highlight_sort: str = "Punti",
+    window_subtitle: Optional[str] = None,
+    show_delta_elo: bool = False,
+) -> None:
+    """
+    Renderizza la tabella classifiche in stile moderno Dark Mode (FotMob / SofaScore / Champions League):
+    - Accent strip verticale a sinistra per Podio (Oro, Smeraldo, Ciano) e Zona Calda (ultime 2)
+    - Colonne # e Giocatore sticky su mobile per scroll orizzontale fluido
+    - Numeri allineati con font-variant-numeric: tabular-nums
+    - Colonna Media Punti (PPG), mini barra % Vittoria, pillole Ultime 5 gare globali con assenze (—)
+    """
+    if df_rank is None or df_rank.empty:
+        st.info("Nessun dato disponibile per la classifica selezionata.")
+        return
+
+    cerchia_lookup = cerchia_set or set()
+    total_rows = len(df_rank)
+    enable_danger_zone = total_rows >= 6
+
+    rows_html = []
+    for idx, (_, row) in enumerate(df_rank.iterrows()):
+        pos = idx + 1
+        name_raw = str(row.get("Giocatore", "")).strip()
+        name_safe = escape(name_raw)
+        initials_safe = escape(_player_initials(name_raw))
+        is_cerchia = show_cerchia_badge and (name_raw in cerchia_lookup)
+
+        punti = int(row.get("Punti", 0))
+        pg = int(row.get("PG", 0))
+        media_punti = float(row.get("Media Punti", round(punti / pg, 2) if pg > 0 else 0.0))
+        v = int(row.get("V", 0))
+        p = int(row.get("P", 0))
+        s = int(row.get("S", 0))
+        win_rate = float(row.get("% Vittoria", 0.0))
+        elo_val = float(row.get("ELO", 1500.0))
+        delta_elo = float(row.get("Delta ELO", 0.0))
+
+        esiti_list = row.get("Esiti Ultimi 5", None)
+        if not isinstance(esiti_list, list):
+            raw_u5 = str(row.get("Ultimi 5", "")).strip()
+            if not raw_u5 or raw_u5 == "—":
+                esiti_list = []
+            else:
+                esiti_list = [
+                    "V" if "V" in tok else ("P" if "P" in tok else ("S" if "S" in tok else "—"))
+                    for tok in raw_u5.split()
+                ]
+
+        # Zone styling (Podio Champions / Zona Calda)
+        if pos == 1:
+            zone_color = "#FFD700"
+            rank_disp = "<span class='ucl-medal'>🥇</span>"
+            avatar_style = "background:linear-gradient(135deg,rgba(255,215,0,0.25),rgba(255,145,0,0.12));color:#FFD700;border-color:rgba(255,215,0,0.45);"
+        elif pos == 2:
+            zone_color = "#00E676"
+            rank_disp = "<span class='ucl-medal'>🥈</span>"
+            avatar_style = "background:linear-gradient(135deg,rgba(0,230,118,0.22),rgba(0,229,255,0.10));color:#34D399;border-color:rgba(0,230,118,0.40);"
+        elif pos == 3:
+            zone_color = "#00E5FF"
+            rank_disp = "<span class='ucl-medal'>🥉</span>"
+            avatar_style = "background:linear-gradient(135deg,rgba(0,229,255,0.22),rgba(56,189,248,0.10));color:#38BDF8;border-color:rgba(0,229,255,0.40);"
+        elif enable_danger_zone and pos > total_rows - 2:
+            zone_color = "#FF3D71"
+            rank_disp = f"<span class='ucl-rank-num danger'>{pos}</span>"
+            avatar_style = "background:rgba(255,61,113,0.12);color:#FDA4AF;border-color:rgba(255,61,113,0.28);"
+        else:
+            zone_color = "transparent"
+            rank_disp = f"<span class='ucl-rank-num'>{pos}</span>"
+            avatar_style = "background:rgba(255,255,255,0.05);color:#CBD5E1;border-color:rgba(255,255,255,0.10);"
+
+        zone_strip = (
+            f"<span class='ucl-zone-strip' style='background:{zone_color};'></span>"
+            if zone_color != "transparent"
+            else ""
+        )
+        cerchia_html = (
+            "<span class='ucl-cerchia-tag' title='Membro Cerchia Ristretta'>⭐</span>"
+            if is_cerchia
+            else ""
+        )
+        inactive_cls = " is-inactive" if pg == 0 else ""
+        media_str = f"{media_punti:.2f}" if pg > 0 else "—"
+        win_clamped = max(0.0, min(100.0, win_rate))
+
+        delta_html = ""
+        if show_delta_elo and pg > 0 and abs(delta_elo) >= 0.05:
+            d_col = "#34D399" if delta_elo > 0 else "#FB7185"
+            delta_html = f"<span class='ucl-elo-delta' style='color:{d_col};'>{delta_elo:+.1f}</span>"
+
+        pills_cell = _render_standings_form_pills(esiti_list)
+
+        rows_html.append(
+            f"<tr class='ucl-row{inactive_cls}'>"
+            f"<td class='sticky-col col-rank'>{zone_strip}{rank_disp}</td>"
+            f"<td class='sticky-col col-player'>"
+            f"<div class='ucl-player-wrap'>"
+            f"<span class='ucl-avatar' style='{avatar_style}'>{initials_safe}</span>"
+            f"<span class='ucl-player-name'>{name_safe}</span>"
+            f"{cerchia_html}"
+            f"</div>"
+            f"</td>"
+            f"<td class='num-col col-pts'><span class='ucl-pts-badge'>{punti}</span></td>"
+            f"<td class='num-col col-ppg'><span class='ucl-ppg-val'>{media_str}</span></td>"
+            f"<td class='num-col col-pg'>{pg}</td>"
+            f"<td class='num-col col-v'>{v}</td>"
+            f"<td class='num-col col-p'>{p}</td>"
+            f"<td class='num-col col-s'>{s}</td>"
+            f"<td class='num-col col-winrate'>"
+            f"<div class='ucl-wr-wrap'>"
+            f"<span>{win_rate:.1f}%</span>"
+            f"<div class='ucl-wr-track'><div class='ucl-wr-fill' style='width:{win_clamped:.1f}%;'></div></div>"
+            f"</div>"
+            f"</td>"
+            f"<td class='num-col col-elo'><span class='ucl-elo-val'>{elo_val:.1f}</span>{delta_html}</td>"
+            f"<td class='col-form'>{pills_cell}</td>"
+            f"</tr>"
+        )
+
+    th_pts_cls = " is-sorted" if highlight_sort == "Punti" else ""
+    th_ppg_cls = " is-sorted" if highlight_sort == "Media Punti" else ""
+    th_wr_cls = " is-sorted" if highlight_sort == "% Vittoria" else ""
+    th_elo_cls = " is-sorted" if highlight_sort == "ELO" else ""
+
+    banner_html = (
+        f"<div class='ucl-standings-banner'>"
+        f"<span class='ucl-banner-dot'></span>"
+        f"<span>{escape(window_subtitle)}</span>"
+        f"</div>"
+        if window_subtitle
+        else ""
+    )
+
+    danger_legend = (
+        "<span class='ucl-leg-item'><i style='background:#FF3D71;'></i>Zona Calda</span>"
+        if enable_danger_zone
+        else ""
+    )
+
+    html = f"""
+    <style>
+        .ucl-standings-card {{
+            background: #101726;
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 16px 36px -10px rgba(0, 0, 0, 0.6);
+            margin: 0.4rem 0 1rem 0;
+            font-family: 'Inter', system-ui, -apple-system, sans-serif;
+        }}
+        .ucl-standings-banner {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 16px;
+            background: linear-gradient(90deg, rgba(0, 229, 255, 0.10) 0%, rgba(16, 23, 38, 0.4) 100%);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+            font-size: 0.79rem;
+            color: #CBD5E1;
+            font-weight: 500;
+        }}
+        .ucl-banner-dot {{
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #00E5FF;
+            box-shadow: 0 0 8px #00E5FF;
+            flex-shrink: 0;
+        }}
+        .ucl-standings-scroll {{
+            width: 100%;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+        }}
+        .ucl-standings-table {{
+            width: 100%;
+            border-collapse: collapse;
+            white-space: nowrap;
+            font-size: 0.85rem;
+            color: #F8FAFC;
+        }}
+        .ucl-standings-table thead th {{
+            background: #0D1320;
+            color: #94A3B8;
+            font-size: 0.71rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.6px;
+            padding: 12px 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+            text-align: center;
+            user-select: none;
+        }}
+        .ucl-standings-table thead th.col-player {{
+            text-align: left;
+            padding-left: 14px;
+        }}
+        .ucl-standings-table thead th.is-sorted {{
+            color: #00E5FF;
+            box-shadow: inset 0 -2px 0 #00E5FF;
+        }}
+        .ucl-standings-table tbody td {{
+            padding: 10px 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+            vertical-align: middle;
+        }}
+        .ucl-standings-table tbody tr.ucl-row {{
+            background-color: #101726;
+            transition: background-color 0.14s ease;
+        }}
+        .ucl-standings-table tbody tr.ucl-row:nth-child(even) {{
+            background-color: #121A2B;
+        }}
+        .ucl-standings-table tbody tr.ucl-row:hover {{
+            background-color: #1A253B;
+        }}
+        .ucl-standings-table tbody tr.ucl-row.is-inactive {{
+            opacity: 0.58;
+        }}
+        .ucl-standings-table .num-col {{
+            text-align: center;
+            font-variant-numeric: tabular-nums;
+        }}
+        /* Sticky left columns for seamless mobile horizontal scroll */
+        .ucl-standings-table .sticky-col {{
+            position: sticky;
+            z-index: 2;
+            background-color: inherit;
+        }}
+        .ucl-standings-table thead th.sticky-col {{
+            background-color: #0D1320;
+            z-index: 3;
+        }}
+        .ucl-standings-table .col-rank {{
+            left: 0;
+            width: 46px;
+            min-width: 46px;
+            max-width: 46px;
+            text-align: center;
+            font-variant-numeric: tabular-nums;
+            padding-left: 8px;
+            padding-right: 6px;
+        }}
+        .ucl-standings-table .col-player {{
+            left: 46px;
+            min-width: 165px;
+            padding-left: 12px;
+            padding-right: 14px;
+            border-right: 1px solid rgba(255, 255, 255, 0.05);
+        }}
+        .ucl-zone-strip {{
+            position: absolute;
+            left: 0;
+            top: 5px;
+            bottom: 5px;
+            width: 3.5px;
+            border-radius: 0 4px 4px 0;
+        }}
+        .ucl-medal {{
+            font-size: 1.04rem;
+            line-height: 1;
+        }}
+        .ucl-rank-num {{
+            font-weight: 700;
+            color: #94A3B8;
+            font-size: 0.82rem;
+        }}
+        .ucl-rank-num.danger {{
+            color: #FB7185;
+        }}
+        .ucl-player-wrap {{
+            display: flex;
+            align-items: center;
+            gap: 9px;
+        }}
+        .ucl-avatar {{
+            width: 26px;
+            height: 26px;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.68rem;
+            font-weight: 800;
+            letter-spacing: 0.3px;
+            flex-shrink: 0;
+        }}
+        .ucl-player-name {{
+            font-weight: 700;
+            color: #F8FAFC;
+            font-size: 0.88rem;
+        }}
+        .ucl-cerchia-tag {{
+            font-size: 0.72rem;
+            line-height: 1;
+            opacity: 0.92;
+        }}
+        .ucl-pts-badge {{
+            display: inline-block;
+            min-width: 34px;
+            padding: 3px 9px;
+            border-radius: 8px;
+            background: rgba(0, 230, 118, 0.14);
+            border: 1px solid rgba(0, 230, 118, 0.32);
+            color: #FFFFFF;
+            font-weight: 800;
+            font-size: 0.88rem;
+        }}
+        .ucl-ppg-val {{
+            font-weight: 800;
+            color: #38BDF8;
+            font-size: 0.86rem;
+        }}
+        .col-pg {{
+            color: #CBD5E1;
+            font-weight: 600;
+        }}
+        .col-v {{ color: #34D399; font-weight: 600; }}
+        .col-p {{ color: #FBBF24; font-weight: 600; }}
+        .col-s {{ color: #FB7185; font-weight: 600; }}
+        .ucl-wr-wrap {{
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 3px;
+            min-width: 54px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: #E2E8F0;
+        }}
+        .ucl-wr-track {{
+            width: 48px;
+            height: 4px;
+            border-radius: 99px;
+            background: rgba(255, 255, 255, 0.09);
+            overflow: hidden;
+        }}
+        .ucl-wr-fill {{
+            height: 100%;
+            border-radius: 99px;
+            background: linear-gradient(90deg, #00E5FF 0%, #00E676 100%);
+        }}
+        .ucl-elo-val {{
+            font-weight: 700;
+            color: #F1F5F9;
+        }}
+        .ucl-elo-delta {{
+            font-size: 0.72rem;
+            font-weight: 700;
+            margin-left: 5px;
+        }}
+        .col-form {{
+            text-align: center;
+            padding-right: 14px !important;
+        }}
+        .ucl-form-strip {{
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }}
+        .ucl-form-pill {{
+            width: 21px;
+            height: 21px;
+            border-radius: 6px;
+            font-size: 0.69rem;
+            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            line-height: 1;
+        }}
+        .ucl-standings-footer {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 9px 16px;
+            background: rgba(10, 14, 23, 0.85);
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            font-size: 0.73rem;
+            color: #94A3B8;
+        }}
+        .ucl-leg-group {{
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+        }}
+        .ucl-leg-item {{
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }}
+        .ucl-leg-item i {{
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
+        }}
+        @media (max-width: 640px) {{
+            .ucl-standings-table .col-player {{
+                min-width: 132px;
+            }}
+            .ucl-avatar {{
+                width: 22px;
+                height: 22px;
+                font-size: 0.62rem;
+            }}
+            .ucl-player-name {{
+                font-size: 0.82rem;
+            }}
+        }}
+    </style>
+    <div class="ucl-standings-card">
+        {banner_html}
+        <div class="ucl-standings-scroll">
+            <table class="ucl-standings-table">
+                <thead>
+                    <tr>
+                        <th class="sticky-col col-rank">#</th>
+                        <th class="sticky-col col-player">Giocatore</th>
+                        <th class="{th_pts_cls.strip()}" title="Punti (V=3, P=1, S=0)">PT</th>
+                        <th class="{th_ppg_cls.strip()}" title="Media Punti a partita (Punti / PG)">Media</th>
+                        <th title="Partite Giocate">PG</th>
+                        <th title="Vittorie">V</th>
+                        <th title="Pareggi">P</th>
+                        <th title="Sconfitte">S</th>
+                        <th class="{th_wr_cls.strip()}" title="Percentuale di Vittorie">% Vitt.</th>
+                        <th class="{th_elo_cls.strip()}" title="Rating ELO Attuale">ELO</th>
+                        <th title="Esiti nelle ultime 5 partite globali (da sinistra a destra, — = assente)">Ultime 5</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {''.join(rows_html)}
+                </tbody>
+            </table>
+        </div>
+        <div class="ucl-standings-footer">
+            <div class="ucl-leg-group">
+                <span class="ucl-leg-item"><i style="background:#FFD700;"></i>Leader</span>
+                <span class="ucl-leg-item"><i style="background:#00E676;"></i>Podio</span>
+                {danger_legend}
+            </div>
+            <div><b>Media</b> = Punti / PG · <b>Ultime 5</b> = ultime 5 gare globali (<b>—</b> assente)</div>
+        </div>
+    </div>
+    """
+    render_html(html)
+
+
+# ==============================================================================
+# 8. COMPONENTI GRAFICI SEZIONE "STATI DI FORMA & MOMENTUM"
 # ==============================================================================
 def _render_outcome_pills_html(outcomes: List[str]) -> str:
     colors = {
-        "V": ("linear-gradient(135deg, #00E676 0%, #00B0FF 100%)", "#061A14"),
-        "P": ("linear-gradient(135deg, #FFD700 0%, #FF9100 100%)", "#1A1300"),
-        "S": ("linear-gradient(135deg, #FF3D71 0%, #D50000 100%)", "#FFFFFF"),
+        "V": ("linear-gradient(135deg, #00E676 0%, #00B0FF 100%)", "#061A14", "none", "Vittoria"),
+        "P": ("linear-gradient(135deg, #FFD700 0%, #FF9100 100%)", "#1A1300", "none", "Pareggio"),
+        "S": ("linear-gradient(135deg, #FF3D71 0%, #D50000 100%)", "#FFFFFF", "none", "Sconfitta"),
+        "—": ("rgba(148, 163, 184, 0.14)", "#94A3B8", "1px solid rgba(148, 163, 184, 0.28)", "Assente"),
     }
     sliced = outcomes[-8:]
     prefix = "<span style='color:#94A3B8;font-size:0.75rem;margin-right:4px;'>…</span>" if len(outcomes) > 8 else ""
     pills = []
     for res in sliced:
-        bg, fg = colors.get(res, ("rgba(255,255,255,0.15)", "#FFFFFF"))
+        bg, fg, border_css, tip = colors.get(res, ("rgba(255,255,255,0.15)", "#FFFFFF", "none", ""))
         pills.append(
-            f"<span style='display:inline-flex;align-items:center;justify-content:center;"
-            f"width:23px;height:23px;border-radius:7px;background:{bg};color:{fg};"
+            f"<span title='{tip}' style='display:inline-flex;align-items:center;justify-content:center;"
+            f"width:23px;height:23px;border-radius:7px;background:{bg};color:{fg};border:{border_css};"
             f"font-weight:800;font-size:0.74rem;margin-right:4px;'>{escape(str(res))}</span>"
         )
     return prefix + "".join(pills)
@@ -1834,7 +2324,8 @@ def render_form_podium_column(
         elif (not is_hot) and p.get("Digiuno Vittorie", 0) >= 2:
             streak_note = f"🧊 Senza vittorie da {p['Digiuno Vittorie']} gare"
         else:
-            streak_note = f"{p.get('PG Periodo', 0)} gare nel periodo ({p.get('% Vitt. Periodo', 0.0):.0f}% vitt.)"
+            pres_str = p.get("Presenze") or f"{p.get('PG Periodo', 0)} gare"
+            streak_note = f"Presenze {pres_str} ({p.get('% Vitt. Periodo', 0.0):.0f}% vitt.)"
 
         items_html += f"""
         <div style="
@@ -1859,7 +2350,7 @@ def render_form_podium_column(
                 {pills_html}
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:0.78rem;color:#94A3B8;">
-                <span><b>{p.get('V', 0)}V · {p.get('P', 0)}P · {p.get('S', 0)}S</b> ({p.get('Punti Periodo', 0)} pt)</span>
+                <span><b>{p.get('V', 0)}V · {p.get('P', 0)}P · {p.get('S', 0)}S</b> ({p.get('Punti Periodo', 0)} pt · {p.get('Media Punti Periodo', 0.0):.2f} PPG)</span>
                 <span>Δ ELO: <b style="color:{elo_color};">{elo_sign}</b> · DR: <b>{gd_str}</b></span>
                 <span style="color:#CBD5E1;">{escape(streak_note)}</span>
             </div>
@@ -1944,7 +2435,7 @@ def render_elo_momentum_chart(
             tickvals=tick_vals,
             ticktext=tick_texts,
             gridcolor="rgba(255,255,255,0.06)",
-            title="Progressione gare nella finestra selezionata",
+            title="Progressione gare globali nella finestra (tratto piatto = assente)",
         ),
         yaxis=dict(
             gridcolor="rgba(255,255,255,0.07)",

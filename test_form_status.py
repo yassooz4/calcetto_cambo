@@ -74,6 +74,10 @@ def _form_ui_harness():
         with _patch.object(voting_mod, "is_private_admin", lambda: True), \
              _patch.object(storage, "load_data", lambda: (players, matches, pd.DataFrame(), pd.DataFrame(), "Google Sheets (Cloud)", None)):
             calcetto_app.main()
+    elif mode == "dashboard":
+        calcetto_app.view_dashboard(players, matches, pd.DataFrame(), "Google Sheets (Cloud)")
+    elif mode == "cerchia":
+        calcetto_app.view_gruppo_ristretto(players, matches, pd.DataFrame(), "Google Sheets (Cloud)", True)
     elif mode == "empty":
         calcetto_app.view_stati_di_forma(players, pd.DataFrame(), "Locale (CSV)")
     else:
@@ -122,6 +126,128 @@ class FormAnalysisLogicTests(unittest.TestCase):
         self.assertEqual(table.loc["InSalita", "Punti Periodo"], table.loc["InCalo", "Punti Periodo"])
         self.assertGreater(table.loc["InSalita", "Indice Forma"], table.loc["InCalo", "Indice Forma"])
 
+    def test_global_window_marks_absent_players_and_breaks_stale_streaks(self):
+        players = pd.DataFrame([
+            {"id_giocatore": i, "nome_completo": name, "in_gruppo_ristretto": True}
+            for i, name in enumerate(["SemprePresente", "VecchioBomber", "Rimpiazzo", "Avv1", "Avv2"], start=1)
+        ])
+        matches = []
+        # Gare 1..3: VecchioBomber gioca e vince tutte e 3
+        for m_id in range(1, 4):
+            matches.append({
+                "id_partita": m_id,
+                "data": f"2026-10-{m_id:02d}",
+                "squadra_a_giocatori": "SemprePresente, VecchioBomber",
+                "squadra_b_giocatori": "Avv1, Avv2",
+                "gol_squadra_a": 5,
+                "gol_squadra_b": 2,
+                "marcatori": "{}",
+            })
+        # Gare 4..8 (ultime 5 gare globali): VecchioBomber assente, Rimpiazzo entra e vince
+        for m_id in range(4, 9):
+            matches.append({
+                "id_partita": m_id,
+                "data": f"2026-10-{m_id:02d}",
+                "squadra_a_giocatori": "SemprePresente, Rimpiazzo",
+                "squadra_b_giocatori": "Avv1, Avv2",
+                "gol_squadra_a": 5,
+                "gol_squadra_b": 2,
+                "marcatori": "{}",
+            })
+        df_matches = pd.DataFrame(matches)
+
+        res = logic.calculate_form_analysis(players, df_matches, window=5)
+        table = res["table"].set_index("Giocatore")
+
+        # VecchioBomber non ha giocato nelle ultime 5 gare globali -> Assente, 0/5, striscia aperta interrotta
+        self.assertEqual(int(table.loc["VecchioBomber", "PG Periodo"]), 0)
+        self.assertEqual(table.loc["VecchioBomber", "Presenze"], "0/5")
+        self.assertEqual(table.loc["VecchioBomber", "StatoCode"], "absent")
+        self.assertEqual(table.loc["VecchioBomber", "Esiti Lista"], ["—", "—", "—", "—", "—"])
+        self.assertEqual(int(table.loc["VecchioBomber", "Serie Vittorie"]), 0)
+        self.assertEqual(res["table"].iloc[-1]["Giocatore"], "VecchioBomber")
+        self.assertNotIn("VecchioBomber", {r["Giocatore"] for r in res["top_on_fire"]})
+        self.assertNotIn("VecchioBomber", {r["Giocatore"] for r in res["top_cold"]})
+
+        # Timeline ELO allineata alle 5 gare globali (+ punto base = 6 punti) per tutti
+        for p_name in ["SemprePresente", "VecchioBomber", "Rimpiazzo"]:
+            self.assertEqual(len(res["elo_history"][p_name]), 6)
+
+    def test_partial_attendance_is_shrunk_below_full_attendance_winner(self):
+        players = pd.DataFrame([
+            {"id_giocatore": i, "nome_completo": name, "in_gruppo_ristretto": True}
+            for i, name in enumerate(["CinqueSuCinque", "UnoSuCinque", "Sub", "Avv1", "Avv2"], start=1)
+        ])
+        matches = []
+        for m_id in range(1, 6):
+            partner = "UnoSuCinque" if m_id == 1 else "Sub"
+            matches.append({
+                "id_partita": m_id,
+                "data": f"2026-10-{m_id:02d}",
+                "squadra_a_giocatori": f"CinqueSuCinque, {partner}",
+                "squadra_b_giocatori": "Avv1, Avv2",
+                "gol_squadra_a": 5,
+                "gol_squadra_b": 2,
+                "marcatori": "{}",
+            })
+        res = logic.calculate_form_analysis(players, pd.DataFrame(matches), window=5)
+        table = res["table"].set_index("Giocatore")
+        self.assertEqual(table.loc["CinqueSuCinque", "Presenze"], "5/5")
+        self.assertEqual(table.loc["UnoSuCinque", "Presenze"], "1/5")
+        self.assertGreater(table.loc["CinqueSuCinque", "Indice Forma"], table.loc["UnoSuCinque", "Indice Forma"])
+
+
+class LeaderboardWindowAndPPGTests(unittest.TestCase):
+    def test_leaderboard_computes_media_punti_and_global_window_filter(self):
+        players = pd.DataFrame([
+            {"id_giocatore": 1, "nome_completo": "Alpha", "in_gruppo_ristretto": True},
+            {"id_giocatore": 2, "nome_completo": "Beta", "in_gruppo_ristretto": True},
+            {"id_giocatore": 3, "nome_completo": "Gamma", "in_gruppo_ristretto": False},
+        ])
+        # Prime 3 gare vinte da Alpha, ultime 5 gare globali vinte da Beta (con Gamma assente nelle ultime 2)
+        matches = []
+        for m_id in range(1, 4):
+            matches.append({
+                "id_partita": m_id,
+                "data": f"2026-10-{m_id:02d}",
+                "squadra_a_giocatori": "Alpha",
+                "squadra_b_giocatori": "Beta",
+                "gol_squadra_a": 4,
+                "gol_squadra_b": 1,
+                "marcatori": "{}",
+            })
+        for m_id in range(4, 9):
+            team_a = "Beta, Gamma" if m_id <= 6 else "Beta"
+            matches.append({
+                "id_partita": m_id,
+                "data": f"2026-10-{m_id:02d}",
+                "squadra_a_giocatori": team_a,
+                "squadra_b_giocatori": "Alpha",
+                "gol_squadra_a": 4,
+                "gol_squadra_b": 2,
+                "marcatori": "{}",
+            })
+        df_matches = pd.DataFrame(matches)
+
+        full_board = logic.calculate_leaderboard(players, df_matches, window=None).set_index("Giocatore")
+        self.assertEqual(int(full_board.loc["Alpha", "Punti"]), 9)
+        self.assertEqual(int(full_board.loc["Alpha", "PG"]), 8)
+        self.assertAlmostEqual(float(full_board.loc["Alpha", "Media Punti"]), round(9 / 8, 2))
+        self.assertEqual(int(full_board.loc["Beta", "Punti"]), 15)
+        self.assertAlmostEqual(float(full_board.loc["Beta", "Media Punti"]), round(15 / 8, 2))
+
+        # Sulle ultime 5 gare globali: Beta ha 5V (15 pt, 3.00 PPG), Gamma 3V e 2 assenze (9 pt, 3.00 PPG), Alpha 0 pt
+        last5_board = logic.calculate_leaderboard(players, df_matches, window=5).set_index("Giocatore")
+        self.assertEqual(int(last5_board.loc["Beta", "Punti"]), 15)
+        self.assertAlmostEqual(float(last5_board.loc["Beta", "Media Punti"]), 3.0)
+        self.assertEqual(int(last5_board.loc["Alpha", "Punti"]), 0)
+        self.assertAlmostEqual(float(last5_board.loc["Alpha", "Media Punti"]), 0.0)
+        self.assertEqual(last5_board.loc["Gamma", "Esiti Ultimi 5"], ["V", "V", "V", "—", "—"])
+
+        # Ordinamento per Media Punti: Gamma (3/3 = 3.00 su storico completo) davanti a Beta (15/8 = 1.88)
+        by_ppg = logic.calculate_leaderboard(players, df_matches, window=None, sort_by="Media Punti")
+        self.assertEqual(by_ppg.iloc[0]["Giocatore"], "Gamma")
+
 
 class FormStatusUITests(unittest.TestCase):
     def test_sidebar_menu_removes_mvp_and_passwords_and_includes_stati_di_forma(self):
@@ -161,6 +287,26 @@ class FormStatusUITests(unittest.TestCase):
         at.run()
         self.assertFalse(at.exception)
         self.assertTrue(any("Nessuna partita registrata" in info.value for info in at.info))
+
+    def test_dashboard_and_cerchia_standings_filters_and_sorting_render_cleanly(self):
+        for mode, win_key, sort_key in [
+            ("dashboard", "dash_leaderboard_window_radio", "dash_leaderboard_sort_sel"),
+            ("cerchia", "cerchia_leaderboard_window_radio", "cerchia_leaderboard_sort_sel"),
+        ]:
+            with self.subTest(mode=mode):
+                at = AppTest.from_function(_form_ui_harness, default_timeout=20)
+                at.session_state["harness_mode"] = mode
+                at.run()
+                self.assertFalse(at.exception)
+                win_radio = at.radio(key=win_key)
+                self.assertEqual(
+                    win_radio.options,
+                    ["Tutte", "Ultime 5", "Ultime 10", "Ultime 15", "Ultime 20", "Ultime 25"],
+                )
+                win_radio.set_value(5).run()
+                self.assertFalse(at.exception)
+                at.selectbox(key=sort_key).set_value("Media Punti").run()
+                self.assertFalse(at.exception)
 
 
 if __name__ == "__main__":
